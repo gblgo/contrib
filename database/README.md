@@ -1,6 +1,6 @@
-# GBL 数据源
+# GBL data source
 
-`github.com/gblgo/contrib/database` 由 Boot 管理一个标准库 `*sql.DB`。只使用 SQL 时按需导入一个原生驱动。使用 [GORM](../orm/gorm/README.md) 时，导入对应方言就会带上驱动。
+The `github.com/gblgo/contrib/database` module lets Boot manage a shared `*sql.DB` pool from the Go standard library. For direct SQL access, import the driver you need. With [GORM](../orm/gorm/README.md), importing the appropriate dialect also registers the driver.
 
 ```go
 import (
@@ -23,7 +23,7 @@ func count(c *gbl.Context) (int64, error) {
 }
 ```
 
-## 配置
+## Configuration
 
 ```yaml
 gbl:
@@ -38,17 +38,17 @@ gbl:
     timeout: 3s
 ```
 
-`driver` 使用驱动向 `database/sql` 注册的名称。连接字符串遵循驱动自己的格式。可将整个 DSN 写成 `${MYSQL_DSN}` 引用环境变量，也可以直接设置 `GBL_DATASOURCE_DSN` 覆盖配置。避免把真实密码写入仓库。
+Set `driver` to the name the driver registers with `database/sql`. Use the driver's connection string format. To read the entire DSN from an environment variable, set it to `${MYSQL_DSN}`. You can also override the configuration with `GBL_DATASOURCE_DSN`. Keep real credentials out of version control.
 
-| 数据库 | driver | 原生驱动导入路径 |
+| Database | Driver name | Native driver import path |
 | --- | --- | --- |
 | MySQL | `mysql` | `github.com/go-sql-driver/mysql` |
 | PostgreSQL | `pgx` | `github.com/jackc/pgx/v5/stdlib` |
-| SQLite | `sqlite3` | `github.com/mattn/go-sqlite3`，需 CGO 和 C 编译器 |
+| SQLite | `sqlite3` | `github.com/mattn/go-sqlite3` (requires CGO and a C compiler) |
 
-- 不配置连接池参数时采用标准库默认值。`max-open-conns: 0` 表示不限制连接总数，`max-idle-conns: 0` 表示不保留空闲连接。两项连接时长设为 0 时不按对应时长回收。
-- SQLite `:memory:` 自动限制为一条连接。不要设置连接过期或关闭空闲连接，否则会丢失内存库。
-- `timeout` 默认 3 秒，用于启动和就绪检查的 `PingContext`。查询超时通过请求上下文或显式传入的 context 控制。连接建立和网络读写超时还需按驱动设置。
-- 未启用时不会创建连接池。启动检查通过后 `database.DB()` 返回共享池，其他时间返回 `database.ErrUnavailable`。可用 `pool.Stats()` 读取池状态。由 Boot 在停机或启动失败时关闭连接池。修改连接参数后需重启。
-- `BeginTx` 管理原生 SQL 本地事务。[GORM](../orm/gorm/README.md) 的 `@Transactional` 只绑定同步的 GORM 会话和 Mapper。直接操作池不会加入该本地事务。
-- MySQL 数据源和 [Seata](https://github.com/lutme/cloud-alibaba/blob/main/seata/README.md) 同时启用时，保留 `driver: mysql`，本模块使用 SDK 的 `seata-at-mysql` 驱动打开共享池。只设置 `GBL_DATASOURCE_DSN`，避免重复配置 Seata 专用池。原生 SQL 加入全局事务必须携带当前 XID 上下文，或使用 `seata.Branch`。
+- The pool uses standard library defaults for omitted settings. `max-open-conns: 0` allows unlimited open connections. `max-idle-conns: 0` keeps no idle connections. Setting either connection lifetime or idle time to zero disables that limit.
+- SQLite `:memory:` uses one persistent connection. Expiring the connection or closing it while idle destroys the in-memory database.
+- `timeout` defaults to 3 seconds and applies to `PingContext` during startup and readiness checks. Use the request context or an explicit context to limit query time. Configure connection and network I/O timeouts in the driver.
+- Boot creates the pool only when the component is enabled. After the startup check passes, `database.DB()` returns the shared pool. Otherwise it returns `database.ErrUnavailable`. Inspect the pool with `pool.Stats()`. Boot closes the pool on shutdown or failed startup. Restart the service after changing connection settings.
+- Use `BeginTx` for local transactions with native SQL. [GORM](../orm/gorm/README.md) binds `@Transactional` to synchronous GORM sessions and mappers. Calls made directly on the pool run outside that local transaction.
+- When using MySQL with [Seata](https://github.com/lutme/cloud-alibaba/blob/main/seata/README.md), keep `driver: mysql`. The module opens the shared pool with the SDK's `seata-at-mysql` driver. Set only `GBL_DATASOURCE_DSN` to avoid creating a separate Seata pool. To join a global transaction with native SQL, pass the context carrying the current XID or use `seata.Branch`.

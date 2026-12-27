@@ -1,6 +1,6 @@
 # GBL GORM
 
-导入适配器和应用实际使用的方言，在 [数据源配置](../../database/README.md) 的基础上启用 `gbl.orm.gorm.enabled`。GORM 复用数据源的 `*sql.DB`，无需再次填写 DSN 或配置连接池。
+Import the adapter and the dialect your application uses. Enable `gbl.orm.gorm.enabled` alongside the [data source configuration](../../database/README.md). GORM reuses the data source's `*sql.DB`, so you only configure the DSN and pool once.
 
 ```go
 import (
@@ -35,28 +35,28 @@ gbl:
       enabled: true
 ```
 
-| driver | 方言导入路径 |
+| Driver name | Dialect import path |
 | --- | --- |
 | `mysql` | `github.com/gblgo/contrib/orm/gorm/mysql` |
 | `pgx` | `github.com/gblgo/contrib/orm/gorm/postgres` |
 | `sqlite3` | `github.com/gblgo/contrib/orm/gorm/sqlite` |
 
-## BaseMapper 和自定义 SQL
+## BaseMapper and custom SQL
 
-用当前版本的 `gbl run .`、`gbl build .` 或 `gbl test .`。CLI 在 Go overlay 中初始化包级变量，原始文件保持不变。若配置了 `@Scan`，请包含 Mapper 和事务函数所在的目录。直接使用 Go 工具链时注解无效，可手动调用 `orm.NewMapper[User, int64]()` 和 `orm.Transaction(fn)`。
+Use the matching CLI to run `gbl run .`, `gbl build .` or `gbl test .`. The CLI initializes package variables in a Go build overlay and leaves your source files unchanged. If you use `@Scan`, include the directories containing mappers and transaction functions. The standard Go toolchain skips these annotations. You can call `orm.NewMapper[User, int64]()` and `orm.Transaction(fn)` directly instead.
 
-`BaseMapper[T, K]` 的 T 是实体值类型，K 是单列主键类型。表名和主键沿用 GORM 模型配置。适配器不会自动建表。
+In `BaseMapper[T, K]`, `T` is the model value type and `K` is the type of its single-column primary key. GORM model settings determine the table name and primary key. Create the tables before using the adapter.
 
-| 调用 | 结果 |
+| Call | Result |
 | --- | --- |
-| `users.Insert(&u)`、`users.InsertBatch(rows)` | 返回 `error`，批量参数为 `[]User` |
-| `users.UpdateByID(&u)` | 按主键更新，包括零值，不补插缺失记录 |
-| `users.DeleteByID(id)` | 使用 GORM 的删除规则，返回 `error` |
-| `users.GetByID(id)` | 返回 `(*User, error)`，未找到返回 `nil, nil` |
-| `users.List()`、`users.Page(1, 20)` | 返回 `([]User, error)`，按主键升序，页码从 1 开始 |
-| `users.Count()` | 返回 `(int64, error)` |
+| `users.Insert(&u)`, `users.InsertBatch(rows)` | Returns `error`. The batch method accepts `[]User`. |
+| `users.UpdateByID(&u)` | Updates by primary key, including zero values. A missing row stays absent. |
+| `users.DeleteByID(id)` | Applies GORM's deletion rules and returns `error`. |
+| `users.GetByID(id)` | Returns `(*User, error)`, or `nil, nil` if no row matches. |
+| `users.List()`, `users.Page(1, 20)` | Returns `([]User, error)` in ascending primary key order. Pages start at 1. |
+| `users.Count()` | Returns `(int64, error)`. |
 
-需要自定义 SQL 时，用以下代码替换上面的变量声明。接口和包级变量放在同一文件，只有自定义 SQL 时可以省略嵌入的 BaseMapper。
+For custom SQL, replace the variable declaration above with the following code. Keep the interface and package variable in the same file. Omit the embedded `BaseMapper` if you only need custom SQL.
 
 ```go
 // @Mapper
@@ -73,16 +73,18 @@ type UserMapper interface {
 var users UserMapper
 ```
 
-SQL 使用 GORM 命名参数，`@name` 与形参同名，可重复使用，值由驱动绑定。不要在占位符外加引号。表名、列名固定写在 SQL 中。`@Select` 返回一个值，可追加 `error`。单条查询无结果时返回零值，指针为 nil，列表为空切片。`@Insert`、`@Update`、`@Delete` 支持无返回值、`error`、`int64` 或 `(int64, error)`，数字表示影响行数。
+Use GORM named parameters in SQL. A placeholder such as `@name` matches a method parameter and may appear more than once. The driver binds the value. Leave placeholders unquoted and specify table and column names directly in the SQL.
 
-## 事务规则
+`@Select` returns one result and an optional `error`. When no rows match, a single result takes its zero value, a pointer is nil and a list is empty. `@Insert`, `@Update` and `@Delete` support no return value, `error`, `int64` or `(int64, error)`. The integer is the number of affected rows.
 
-在普通包级函数上加 `// @Transactional`。同步调用链里的 Mapper 和 `orm.DB()` 都会复用同一个 GORM 事务，嵌套调用使用 GORM 保存点。函数可正常返回业务值。最后一个返回值为 `error` 时，非 nil 触发回滚。panic 会先回滚再原样向上抛出。
+## Transactions
 
-自定义方法声明了 `error` 时，业务可以处理后继续、返回错误或 `panic(err)`。未声明 `error` 时，SQL 执行失败会自动 panic。正常返回时框架尝试提交，数据库本身已中止的事务仍可能提交失败。例如 PostgreSQL 的语句错误需要回退到保存点之后才能继续。更新零行本身不构成 SQL 错误，业务有要求时请检查影响行数。
+Add `// @Transactional` to a package-level function. Mapper calls and `orm.DB()` share the same GORM transaction throughout the synchronous call chain. Nested transactions use GORM savepoints. The function can return business values. A non-nil final `error` triggers rollback. A panic rolls back the transaction before propagating the original panic value.
 
-异步任务不继承事务，`database.DB()` 返回的原生连接池也不等于当前本地事务。可通过 `orm.DB()` 在同一事务内执行原生 GORM 操作。会话继承当前请求的取消信号和截止时间，不要跨请求缓存。跨服务写入见 [Seata 全局事务](https://github.com/lutme/cloud-alibaba/blob/main/seata/README.md)。
+If a custom method declares an `error` result, the caller can handle it and continue, return it or call `panic(err)`. Without an `error` result, SQL failures trigger a panic automatically. On a normal return, the framework attempts to commit. The commit may still fail if the database has aborted the transaction. For example, after a PostgreSQL statement error, roll back to a savepoint before continuing. Updating zero rows is a valid SQL result. Check the affected row count if your application requires a match.
 
-运行 `go test -count=1 -v ./...` 验证共享池、事务、取消、就绪和关闭。集成测试需要 CGO，默认使用 SQLite。设置 `GBL_TEST_MYSQL_DSN` 或 `GBL_TEST_POSTGRES_DSN` 可追加对应数据库测试。请提供有建临时表权限的独立测试库。
+Asynchronous tasks do not inherit the transaction. The native pool returned by `database.DB()` also runs outside it. Use `orm.DB()` for native GORM operations within the same transaction. Sessions inherit the current request's cancellation and deadline. Never cache a session across requests. For writes across services, see [Seata global transactions](https://github.com/lutme/cloud-alibaba/blob/main/seata/README.md).
 
-[数据库示例](https://github.com/lutme/examples/blob/main/microservices/database/README.md) 附带通过 CLI 运行的 Mapper 和事务验收。
+Run `go test -count=1 -v ./...` to test pool sharing, transactions, cancellation, readiness and shutdown. Integration tests require CGO and use SQLite by default. Set `GBL_TEST_MYSQL_DSN` or `GBL_TEST_POSTGRES_DSN` to test another database. Use a dedicated test database with permission to create temporary tables.
+
+The [database example](https://github.com/lutme/examples/blob/main/microservices/database/README.md) includes CLI acceptance tests for mappers and transactions.
