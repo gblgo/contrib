@@ -19,11 +19,11 @@ type BaseMapper[T any, K comparable] interface {
 	Insert(*T) error
 	// InsertBatch writes up to 100 rows per batch and accepts an empty slice.
 	InsertBatch([]T) error
-	// UpdateByID writes zero-valued fields and skips associations.
-	UpdateByID(*T) error
-	DeleteByID(K) error
-	// GetByID returns (nil, nil) when no row matches the primary key.
-	GetByID(K) (*T, error)
+	// UpdateById writes zero-valued fields and skips associations.
+	UpdateById(*T) error
+	DeleteById(K) error
+	// GetById returns (nil, nil) when no row matches the primary key.
+	GetById(K) (*T, error)
 	// List returns all matching rows in ascending primary key order.
 	List() ([]T, error)
 	Count() (int64, error)
@@ -56,8 +56,8 @@ func (mapper[T, K]) InsertBatch(rows []T) error {
 	return db.CreateInBatches(&rows, 100).Error
 }
 
-// UpdateByID includes zero values and never inserts a missing row.
-func (mapper[T, K]) UpdateByID(row *T) error {
+// UpdateById includes zero values and never inserts a missing row.
+func (mapper[T, K]) UpdateById(row *T) error {
 	db, err := DB()
 	if err != nil {
 		return err
@@ -65,7 +65,7 @@ func (mapper[T, K]) UpdateByID(row *T) error {
 	return db.Select("*").Omit(clause.Associations).Updates(row).Error
 }
 
-func (mapper[T, K]) DeleteByID(id K) error {
+func (mapper[T, K]) DeleteById(id K) error {
 	db, err := DB()
 	if err != nil {
 		return err
@@ -73,7 +73,7 @@ func (mapper[T, K]) DeleteByID(id K) error {
 	return db.Where(clause.Eq{Column: clause.PrimaryColumn, Value: id}).Delete(new(T)).Error
 }
 
-func (mapper[T, K]) GetByID(id K) (*T, error) {
+func (mapper[T, K]) GetById(id K) (*T, error) {
 	db, err := DB()
 	if err != nil {
 		return nil, err

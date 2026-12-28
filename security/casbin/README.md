@@ -18,7 +18,7 @@ An authenticated request is checked against the subject, the exact route
 template and the uppercase HTTP method. A missing subject returns HTTP 401.
 An explicit or implicit denial returns HTTP 403. A policy evaluation error
 stops the request with HTTP 500. A custom Boot `Authenticate` callback can
-set `c.Set("gbl.security.subject", verifiedID)` with a verified string ID
+set `c.Set("gbl.security.subject", verifiedId)` with a verified string identifier
 before authorization. Ordinary application middleware runs after both guards.
 
 ## File policies
