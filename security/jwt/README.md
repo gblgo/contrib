@@ -25,7 +25,7 @@ hours. Paths are relative to the working directory or absolute.
 After validating the user's credentials in your login handler, issue a token.
 
 ```go
-token, err := jwt.Sign(userID, map[string]any{"tenant": tenantID})
+token, err := jwt.Sign(userId, map[string]any{"tenant": tenantId})
 ```
 
 Send the token in a single `Authorization: Bearer <token>` header. The guard
