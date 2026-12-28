@@ -8,6 +8,7 @@ package swagger
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"reflect"
@@ -25,6 +26,7 @@ type object = map[string]any
 type schemas struct {
 	definitions object
 	names       map[modelKey]string
+	err         error
 }
 
 // Request field names use GBL's lower-first convention. Response fields use
@@ -35,19 +37,25 @@ type modelKey struct {
 }
 
 func (o options) document(routes []gbl.Route) ([]byte, error) {
-	s := schemas{object{}, make(map[modelKey]string)}
+	s := schemas{definitions: object{}, names: make(map[modelKey]string)}
 	components := object{"schemas": s.definitions}
 	if o.jwt {
 		components["securitySchemes"] = object{"bearerAuth": object{"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}}
 	}
 	paths := map[string]object{}
 	for _, r := range routes {
+		if r.Doc != nil && r.Doc.Hidden {
+			continue
+		}
 		t := reflect.TypeOf(r.Handler)
 		if t == nil || t.Kind() != reflect.Func {
 			return nil, fmt.Errorf("swagger: invalid handler for %s %s", r.Method, r.Path)
 		}
 		template, params := parsePath(r.Path)
 		op := s.operation(r, t, params)
+		if s.err != nil {
+			return nil, fmt.Errorf("swagger: %s %s: %w", r.Method, r.Path, s.err)
+		}
 		if o.jwt && !slices.Contains(o.exclude, r.Path) {
 			op["security"] = []object{{"bearerAuth": []string{}}}
 		}
@@ -117,9 +125,10 @@ func (s *schemas) operation(r gbl.Route, t reflect.Type, pathNames []string) obj
 			response["content"] = content("text/plain", object{"type": "string"})
 		}
 	}
-	op := object{"responses": object{"200": response}}
+	op := describeOperation(r.Doc, response)
+	docs := newParamDocs(r.Doc)
 	body := r.Method == "POST" || r.Method == "PUT" || r.Method == "PATCH"
-	fields := map[string]reflect.Type{}
+	fields := map[string]inputField{}
 	props := object{}
 	var single object
 	for _, p := range inputs {
@@ -127,23 +136,23 @@ func (s *schemas) operation(r gbl.Route, t reflect.Type, pathNames []string) obj
 		if v.Kind() == reflect.Struct && !isFile(v) && v != reflect.TypeFor[time.Time]() {
 			flatten(v, fields, map[reflect.Type]bool{})
 		} else {
-			fields[p.name] = p.typ
+			fields[p.name] = inputField{typ: p.typ}
 			if slices.Contains(pathNames, p.name) {
 				continue
 			}
 		}
-		if body {
+		if body && !files {
 			single = s.schema(p.typ, true)
+			if count == 1 {
+				single = s.bodyFields(docs, single, v, pathNames)
+			}
+			single = s.annotate(single, p.typ, p.name, docs.take(p.name, fieldDocs{}))
 			props[p.name] = single
 		}
 	}
 	var params []object
 	for _, name := range pathNames {
-		schema := object{"type": "string"}
-		if typ := fields[name]; typ != nil {
-			schema = s.schema(typ, true)
-		}
-		params = append(params, object{"name": name, "in": "path", "required": true, "schema": schema})
+		params = append(params, s.parameter(docs, name, "path", fields[name]))
 		delete(fields, name)
 	}
 	if !body {
@@ -153,16 +162,16 @@ func (s *schemas) operation(r gbl.Route, t reflect.Type, pathNames []string) obj
 		}
 		slices.Sort(names)
 		for _, name := range names {
-			params = append(params, object{"name": name, "in": "query", "schema": s.schema(fields[name], true)})
+			params = append(params, s.parameter(docs, name, "query", fields[name]))
 		}
-	} else if len(props) > 0 {
+	} else if len(props) > 0 || files {
 		media := "application/json"
 		schema := object{"type": "object", "properties": props}
 		if files {
 			media = "multipart/form-data"
 			props = object{}
-			for name, typ := range fields {
-				props[name] = s.schema(typ, true)
+			for name, field := range fields {
+				props[name] = s.annotate(s.schema(field.typ, true), field.typ, name, docs.take(name, field.docs))
 			}
 			schema["properties"] = props
 		} else if count == 1 {
@@ -173,13 +182,16 @@ func (s *schemas) operation(r gbl.Route, t reflect.Type, pathNames []string) obj
 	if len(params) > 0 {
 		op["parameters"] = params
 	}
+	if len(docs) > 0 && s.err == nil {
+		s.err = fmt.Errorf("unknown @Param %q", slices.Sorted(maps.Keys(docs))[0])
+	}
 	return op
 }
 
 func content(media string, schema object) object { return object{media: object{"schema": schema}} }
 
 // flatten follows GBL's nested struct lookup for query and form keys.
-func flatten(t reflect.Type, fields map[string]reflect.Type, seen map[reflect.Type]bool) {
+func flatten(t reflect.Type, fields map[string]inputField, seen map[reflect.Type]bool) {
 	if seen[t] {
 		return
 	}
@@ -194,7 +206,7 @@ func flatten(t reflect.Type, fields map[string]reflect.Type, seen map[reflect.Ty
 		if v.Kind() == reflect.Struct && v != reflect.TypeFor[time.Time]() && !isFile(v) {
 			flatten(v, fields, seen)
 		} else {
-			fields[name] = f.Type
+			fields[name] = inputField{f.Type, tagsOf(f)}
 		}
 	}
 }
@@ -294,7 +306,7 @@ func (s *schemas) describe(t reflect.Type, input bool, depth int) object {
 			if !ok {
 				continue
 			}
-			props[field] = s.describe(f.Type, input, depth+1)
+			props[field] = s.annotate(s.describe(f.Type, input, depth+1), f.Type, field, tagsOf(f))
 		}
 		return object{"$ref": "#/components/schemas/" + name}
 	default:

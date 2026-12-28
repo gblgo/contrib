@@ -1,8 +1,9 @@
 # Swagger UI and OpenAPI
 
-The adapter generates an OpenAPI 3.0.3 document at startup from the GBL
-CLI's registered routes. The executable includes the Swagger UI scripts
-and styles. No external asset host or online validator is required.
+Import `github.com/gblgo/contrib/swagger` and use matching GBL and CLI
+sources. The adapter generates OpenAPI 3.0.3 at startup. The executable
+contains the Swagger UI scripts and styles. The adapter needs no external
+asset host or online validator.
 
 ```go
 package main
@@ -13,11 +14,24 @@ import (
 )
 
 type User struct {
-    ID int `json:"id"`
+    Id int64 `doc:"User number" example:"1001"`
+    Active bool `doc:"Enabled account" example:"true"`
 }
 
+// @Operation("Find user")
+// @Description("Look up a single account.")
+// @Tag("Users")
+// @Param("id", "User number", "1001")
+// @Response(200, "Found")
 // @Get("/users/:id")
-func user(id int) User { return User{ID: id} }
+func user(id int64) User { return User{Id: id, Active: true} }
+
+// @Post("/users/preview")
+func preview(input User) User { return input }
+
+// @Hidden
+// @Get("/health")
+func health() string { return "ok" }
 
 func main() { gbl.Run() }
 ```
@@ -38,12 +52,31 @@ port. Only `enabled: true` is required. The title defaults to the application
 name or `GBL API`. Both paths must be literal, distinct and free of conflicts
 with application routes.
 
-Route metadata provides HTTP methods, path and query parameters, request
-bodies and response types. The generator converts `:id` to `{id}`, follows
-JSON field names, describes recursive models with references and adds Bearer
-authentication for JWT-protected operations. Custom validation, dynamic
-response codes and manually written response bodies cannot be inferred
-from a Go signature.
+## Optional documentation
+
+Basic routes need no extra annotations. The CLI extracts parameter names,
+paths and verbs. Use `@Operation` for a short summary, `@Description` for
+details and one `@Tag` per group. `@Hidden` omits the route from the
+document only. It does not restrict HTTP access.
+
+Use `@Param("name", "description")` on an actual path, query, form or body
+input. The optional third argument supplies a quoted example. A single
+struct body also supports overrides by top-level input key. The override
+applies to this operation only. Omitting the example keeps the field
+example. Unknown parameter names fail startup when Swagger is enabled.
+
+Struct fields support `doc` and `example` independently of `json`. Without
+a JSON tag the request uses `id` for `Id`, and Go responses keep `Id`.
+Explicit JSON names take precedence. The generator skips `json:"-"`.
+Examples use the field type, preserving string identifiers, numbers and
+booleans. Supply JSON for arrays or objects. Invalid scalar examples fail
+generation with the route and field name.
+
+Repeat `@Response` for distinct status codes. A documented 2xx replaces
+the default 200. The inferred response body applies to successful statuses
+except 204 and 205. Errors get the supplied description. These annotations
+do not set runtime status codes or validate input. Rebuild after changes.
+See the [runnable example](https://github.com/gblgo/examples/tree/main/microservices/swagger).
 
 The documentation routes use the application's guards. A browser needs
 access to the page and assets before it can show the Authorize button.
