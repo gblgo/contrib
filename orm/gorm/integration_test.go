@@ -69,7 +69,7 @@ func TestSharedPool(t *testing.T) {
 }
 
 type item struct {
-	ID int64 `gorm:"primaryKey;autoIncrement:false"`
+	Id int64 `gorm:"primaryKey;autoIncrement:false"`
 }
 
 func (item) TableName() string { return "gbl_test_items" }
@@ -186,7 +186,7 @@ func runPool(t *testing.T) {
 				t.Fatal("detached task inherited a transaction", err)
 			}
 		})
-		if err := items.Insert(&item{ID: 43}); err != nil {
+		if err := items.Insert(&item{Id: 43}); err != nil {
 			return err
 		}
 		var row item
@@ -205,7 +205,7 @@ func runPool(t *testing.T) {
 	for i := range int64(16) {
 		writes.Go(func() {
 			err := orm.Transaction(func() error {
-				if err := items.Insert(&item{ID: 100 + i}); err != nil {
+				if err := items.Insert(&item{Id: 100 + i}); err != nil {
 					return err
 				}
 				if i%2 == 0 {
@@ -224,7 +224,7 @@ func runPool(t *testing.T) {
 		t.Fatal("mixed transaction results", rows, err)
 	}
 	for i, row := range rows[1:] {
-		if row.ID != 101+int64(i)*2 {
+		if row.Id != 101+int64(i)*2 {
 			t.Fatal("committed wrong transaction", rows)
 		}
 	}

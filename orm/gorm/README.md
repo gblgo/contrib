@@ -12,7 +12,7 @@ import (
 func main() { gbl.Run() }
 
 type User struct {
-    ID   int64
+    Id   int64
     Name string
 }
 
@@ -50,9 +50,9 @@ In `BaseMapper[T, K]`, `T` is the model value type and `K` is the type of its si
 | Call | Result |
 | --- | --- |
 | `users.Insert(&u)`, `users.InsertBatch(rows)` | Returns `error`. The batch method accepts `[]User`. |
-| `users.UpdateByID(&u)` | Updates by primary key, including zero values. A missing row stays absent. |
-| `users.DeleteByID(id)` | Applies GORM's deletion rules and returns `error`. |
-| `users.GetByID(id)` | Returns `(*User, error)`, or `nil, nil` if no row matches. |
+| `users.UpdateById(&u)` | Updates by primary key, including zero values. A missing row stays absent. |
+| `users.DeleteById(id)` | Applies GORM's deletion rules and returns `error`. |
+| `users.GetById(id)` | Returns `(*User, error)`, or `nil, nil` if no row matches. |
 | `users.List()`, `users.Page(1, 20)` | Returns `([]User, error)` in ascending primary key order. Pages start at 1. |
 | `users.Count()` | Returns `(int64, error)`. |
 
