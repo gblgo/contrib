@@ -67,9 +67,14 @@ func (o options) document(routes []gbl.Route) ([]byte, error) {
 	return json.Marshal(object{"openapi": "3.0.3", "info": object{"title": o.Title, "version": o.Version}, "paths": paths, "components": components})
 }
 
+// routeSegments ignores empty segments just like the GBL router.
+func routeSegments(path string) []string {
+	return strings.FieldsFunc(strings.TrimSpace(path), func(r rune) bool { return r == '/' })
+}
+
 // parsePath converts both GBL path parameter spellings to OpenAPI templates.
 func parsePath(path string) (string, []string) {
-	parts := strings.FieldsFunc(strings.TrimSpace(path), func(r rune) bool { return r == '/' })
+	parts := routeSegments(path)
 	var names []string
 	for i, p := range parts {
 		if strings.HasPrefix(p, ":") {

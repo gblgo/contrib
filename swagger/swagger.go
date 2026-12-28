@@ -80,9 +80,47 @@ const page = `<!doctype html>
 </body>
 </html>`
 
+// matchesPrefix checks whether a route can enter a literal path prefix.
+// Both GBL parameter spellings match exactly one segment.
+func matchesPrefix(pattern, prefix []string) bool {
+	if len(pattern) < len(prefix) {
+		return false
+	}
+	for i, literal := range prefix {
+		part := pattern[i]
+		if part != literal && !strings.HasPrefix(part, ":") &&
+			!(strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}")) {
+			return false
+		}
+	}
+	return true
+}
+
+// Reserve the entire UI subtree but only the exact document path. Check all
+// methods before document generation so @Hidden cannot bypass the reservation.
+func (o options) checkRoutes(routes []gbl.Route) error {
+	ui, document := routeSegments(o.Path), routeSegments(o.Document)
+	for _, r := range routes {
+		pattern := routeSegments(r.Path)
+		var setting string
+		switch {
+		case matchesPrefix(pattern, ui):
+			setting = "gbl.swagger.path=" + o.Path
+		case len(pattern) == len(document) && matchesPrefix(pattern, document):
+			setting = "gbl.swagger.document-path=" + o.Document
+		default:
+			continue
+		}
+		return fmt.Errorf("gbl: route [%s %s] conflicts with a reserved Swagger endpoint (%s)", r.Method, r.Path, setting)
+	}
+	return nil
+}
+
 // routes builds the document once and serves only the assets used by the UI.
-// All endpoints use the same guards and route conflict checks as business routes.
 func (o options) routes(routes []gbl.Route) ([]gbl.Route, error) {
+	if err := o.checkRoutes(routes); err != nil {
+		return nil, err
+	}
 	doc, err := o.document(routes)
 	if err != nil {
 		return nil, err

@@ -52,6 +52,26 @@ port. Only `enabled: true` is required. The title defaults to the application
 name or `GBL API`. Both paths must be literal, distinct and free of conflicts
 with application routes.
 
+## Reserved routes · 保留路由
+
+When `gbl.swagger.enabled` is true, the adapter checks application routes
+before generating OpenAPI or opening the listener. The reservation applies
+to **every HTTP method**, including handlers marked `@Hidden`.
+
+启用 Swagger 后，适配器会在生成文档和监听端口前检查业务路由。所有 HTTP 方法都受限制，`@Hidden` 也不例外。
+
+| Setting · 配置项 | Reserved by default · 默认保留范围 | Allowed examples · 可用示例 |
+| --- | --- | --- |
+| `gbl.swagger.path` | `/swagger` and all descendants · 该路径及全部子路径 | `/swagger-v2` |
+| `gbl.swagger.document-path` | `/openapi.json` only · 仅此路径 | `/openapi.json/history` |
+
+A parameter matches one segment. For example, `POST /swagger/{id}` and
+`GET /:id` can reach reserved paths and prevent startup. The error names
+the method, route and conflicting setting. Move the business route or
+change the relevant setting. Disabling Swagger releases both reservations.
+
+每个路径参数匹配一段。`POST /swagger/{id}` 和 `GET /:id` 都能匹配保留路径，启动会失败。错误信息会指出请求方法、业务路由和冲突的配置项。可修改业务路由或相应配置，关闭 Swagger 则解除全部保留。
+
 ## Optional documentation
 
 Basic routes need no extra annotations. The CLI extracts parameter names,
