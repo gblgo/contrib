@@ -16,6 +16,7 @@ import (
 	"github.com/gblgo/gbl/boot"
 	"github.com/gblgo/gbl/requestscope"
 	sdk "gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // ErrUnavailable means the ORM is disabled, starting or closed.
@@ -72,6 +73,11 @@ func configure(cfg boot.Config) (boot.Component, error) {
 	if err := cfg.Bind("datasource.driver", &driver); err != nil {
 		return boot.Component{}, err
 	}
+	if install := dialect.Logging[driver]; install != nil {
+		if err := install(); err != nil {
+			return boot.Component{}, err
+		}
+	}
 	return component(driver)
 }
 
@@ -92,7 +98,7 @@ func component(driver string) (boot.Component, error) {
 				return err
 			}
 			// The dependency has already performed a bounded PingContext.
-			conn, err := sdk.Open(open(pool), &sdk.Config{DisableAutomaticPing: true})
+			conn, err := sdk.Open(open(pool), &sdk.Config{DisableAutomaticPing: true, Logger: ormLogger(logger.Warn)})
 			if err != nil {
 				return fmt.Errorf("gorm: failed to initialize %s dialect", driver)
 			}
