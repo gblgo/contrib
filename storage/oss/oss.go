@@ -25,7 +25,7 @@ import (
 type options struct {
 	Region, Bucket, Endpoint string
 	PathStyle                bool   `yaml:"path-style"`
-	ID                       string `yaml:"access-key-id"`
+	Id                       string `yaml:"access-key-id"`
 	Secret                   string `yaml:"access-key-secret"`
 	Token                    string `yaml:"session-token"`
 }
@@ -49,7 +49,7 @@ func configure(cfg boot.Config) (boot.Component, error) {
 			return boot.Component{}, errors.New("oss: endpoint must be an HTTP or HTTPS origin")
 		}
 	}
-	if (o.ID == "") != (o.Secret == "") || o.Token != "" && o.ID == "" {
+	if (o.Id == "") != (o.Secret == "") || o.Token != "" && o.Id == "" {
 		return boot.Component{}, errors.New("oss: incomplete credentials")
 	}
 	return provider.Component("oss", o.open), nil
@@ -64,8 +64,8 @@ type client struct {
 // open uses the SDK's environment provider when no explicit key pair is set.
 func (o options) open(ctx context.Context) (provider.Client, error) {
 	creds := credentials.NewEnvironmentVariableCredentialsProvider()
-	if o.ID != "" {
-		creds = credentials.NewStaticCredentialsProvider(o.ID, o.Secret, o.Token)
+	if o.Id != "" {
+		creds = credentials.NewStaticCredentialsProvider(o.Id, o.Secret, o.Token)
 	}
 	if _, err := creds.GetCredentials(ctx); err != nil {
 		return nil, errors.New("oss: missing access key ID or secret")
