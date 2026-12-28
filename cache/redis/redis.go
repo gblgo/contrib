@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gblgo/gbl/boot"
+	"github.com/gblgo/gbl/boot/sdklog"
 	"github.com/gblgo/gbl/requestscope"
 	sdk "github.com/redis/go-redis/v9"
 )
@@ -91,6 +92,14 @@ func configure(cfg boot.Config) (boot.Component, error) {
 	return component(o)
 }
 
+// clientLogger adapts the Redis client diagnostic callback to the application logger.
+type clientLogger struct{}
+
+// Printf treats Redis diagnostics as warnings because the callback supplies no level.
+func (clientLogger) Printf(_ context.Context, format string, args ...any) {
+	sdklog.Logger("redis").Warnf(format, args...)
+}
+
 func component(o options) (boot.Component, error) {
 	host, p, err := net.SplitHostPort(o.Addr)
 	port, parseErr := strconv.ParseUint(p, 10, 16)
@@ -128,6 +137,7 @@ func component(o options) (boot.Component, error) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			sdk.SetLogger(clientLogger{})
 			c = sdk.NewClient(opts)
 			if err := ping(ctx); err != nil {
 				return err
