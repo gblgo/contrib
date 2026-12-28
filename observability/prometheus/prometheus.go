@@ -9,13 +9,14 @@ package prometheus
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/gblgo/gbl"
 	"github.com/gblgo/gbl/boot"
+	"github.com/gblgo/gbl/boot/sdklog"
 	prom "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -77,7 +78,7 @@ func component(address string) boot.Component {
 	registry := prom.NewRegistry()
 	metrics := newMetrics(registry)
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{ErrorLog: sdklog.Logger("prometheus")}))
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
 	return boot.Component{
 		HTTP: metrics.observe,
@@ -88,7 +89,7 @@ func component(address string) boot.Component {
 			}
 			go func() {
 				if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					slog.Error("prometheus listener stopped", "error", err)
+					gbl.Error("prometheus listener stopped", "error", err)
 				}
 			}()
 			return nil

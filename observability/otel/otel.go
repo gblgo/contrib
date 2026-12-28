@@ -14,7 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gblgo/gbl"
 	"github.com/gblgo/gbl/boot"
+	"github.com/go-logr/logr/funcr"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
@@ -46,6 +49,12 @@ func configure(cfg boot.Config) (boot.Component, error) {
 	var tracer trace.Tracer
 	return boot.Component{
 		Start: func(ctx context.Context) error {
+			otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+				gbl.Error("otel: SDK error", "error", err)
+			}))
+			otel.SetLogger(funcr.New(func(prefix, msg string) {
+				gbl.Info(msg, "component", "otel", "scope", prefix)
+			}, funcr.Options{}))
 			exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(u.String()), otlptracehttp.WithTimeout(3*time.Second))
 			if err != nil {
 				return err
