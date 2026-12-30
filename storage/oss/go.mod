@@ -4,9 +4,9 @@ go 1.27
 
 require (
 	github.com/aliyun/alibabacloud-oss-go-sdk-v2 v1.6.2
-	github.com/gblgo/contrib/storage v0.1.0-rc.1
-	github.com/gblgo/gbl v0.1.0-rc.1
-	github.com/gblgo/gbl/boot v0.1.0-rc.1
+	github.com/gblgo/contrib/storage v0.2.0
+	github.com/gblgo/gbl v0.2.0
+	github.com/gblgo/gbl/boot v0.2.0
 )
 
 require (

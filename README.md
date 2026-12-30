@@ -5,6 +5,10 @@ Optional integrations and extensions for GBL.
 Each integration is a separate Go module. Open its guide for import paths,
 configuration and examples.
 
+All 11 modules target `v0.2.0`. Use the [shared workspace](https://github.com/gblgo/examples/tree/main/microservices#run-from-sibling-checkouts) until their [individual tags](https://github.com/gblgo/examples/tree/main/microservices#planned-module-tags) are published. For example, Redis uses `cache/redis/v0.2.0`.
+
+11 个模块计划发布 `v0.2.0`，各自按模块目录打标签，例如 Redis 对应 `cache/redis/v0.2.0`。发布前请使用[本地工作区](https://github.com/gblgo/examples/tree/main/microservices#run-from-sibling-checkouts)。
+
 | Module | Features |
 | --- | --- |
 | [Zap](logging/zap/README.md) | Structured logging, rotating files, access logs and trace correlation |
