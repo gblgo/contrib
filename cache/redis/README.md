@@ -82,6 +82,18 @@ gbl:
       read-from-replicas: true
 ```
 
+### Verify Redis Cluster promotion
+
+Use `CLUSTER KEYSLOT gbl:demo:users:42` and `CLUSTER NODES` to locate the primary and replica for the [example key](https://github.com/gblgo/examples/tree/main/microservices/redis). Write the key and confirm replication before stopping the owner in a disposable [Redis Cluster](https://redis.io/docs/latest/operate/oss_and_stack/management/scaling/).
+
+In a six-process run with the community Windows MSYS2 build of Redis 8.12.2, slot 6145 moved from port 7001 to its replica at 7003. The application stayed up. A primary read returned `user-42`, deletion returned `1` and a subsequent primary read returned 404. Refilling succeeded and the original owner rejoined as a replica. Addresses and election time vary. Check replication before failover because recent writes can be lost.
+
+### 验证 Redis Cluster 自动切主
+
+用 `CLUSTER KEYSLOT gbl:demo:users:42` 和 `CLUSTER NODES` 找到[示例键](https://github.com/gblgo/examples/tree/main/microservices/redis)所属的主节点和副本。在隔离的 [Redis Cluster](https://redis.io/docs/latest/operate/oss_and_stack/management/scaling/) 中写入并确认已复制后，再停止持有该槽的主节点。
+
+本次使用 Redis 8.12.2 的 Windows MSYS2 社区构建版。三主三从实测，槽 6145 从 7001 转到其副本 7003。应用未重启，强制读主返回 `user-42`，删除返回 `1`，再次读主返回 404。重新回填成功，旧主恢复后作为副本加入。节点分配和选举时间以现场为准，故障前尚未复制的写入可能丢失。
+
 ## Read and write routing · 读写路由
 
 ```go
