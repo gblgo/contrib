@@ -5,9 +5,9 @@ go 1.27
 require (
 	github.com/casbin/casbin/v3 v3.12.0
 	github.com/casbin/gorm-adapter/v3 v3.41.0
-	github.com/gblgo/contrib/database v0.1.0-rc.1
-	github.com/gblgo/gbl v0.1.0-rc.1
-	github.com/gblgo/gbl/boot v0.1.0-rc.1
+	github.com/gblgo/contrib/database v0.2.0
+	github.com/gblgo/gbl v0.2.0
+	github.com/gblgo/gbl/boot v0.2.0
 	github.com/glebarez/sqlite v1.11.0
 	gorm.io/driver/mysql v1.6.0
 	gorm.io/driver/postgres v1.6.0

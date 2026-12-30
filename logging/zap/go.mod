@@ -3,8 +3,8 @@ module github.com/gblgo/contrib/logging/zap
 go 1.27
 
 require (
-	github.com/gblgo/gbl v0.1.0-rc.1
-	github.com/gblgo/gbl/boot v0.1.0-rc.1
+	github.com/gblgo/gbl v0.2.0
+	github.com/gblgo/gbl/boot v0.2.0
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.uber.org/zap v1.27.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
