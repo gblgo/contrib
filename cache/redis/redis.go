@@ -2,18 +2,15 @@
 // Use of this source code is governed by a MIT style
 // license that can be found in the LICENSE file.
 
-// Package redis connects a single Redis endpoint to the GBL Boot lifecycle.
-// The process shares one go-redis pool for as long as the component is active.
+// Package redis manages standalone, Sentinel and Cluster clients through GBL Boot.
 package redis
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -29,22 +26,78 @@ const Nil = sdk.Nil
 // ErrUnavailable means the component is disabled, starting or closed.
 var ErrUnavailable = errors.New("redis: client unavailable")
 
-var active atomic.Pointer[sdk.Client]
+// ErrClusterMode indicates that a Cluster has no single native primary client.
+var ErrClusterMode = errors.New("redis: use PrimaryClient or ReadClient in cluster mode")
+
+var active atomic.Pointer[clients]
 
 func init() { boot.Register("cache.redis", configure) }
 
-// Client returns the shared native client. Boot owns Close.
+// Client preserves the native single-primary API for standalone and Sentinel.
+// Use PrimaryClient for code that must also support Cluster. Boot owns Close.
 func Client() (*sdk.Client, error) {
+	c, err := PrimaryClient()
+	if err != nil {
+		return nil, err
+	}
+	single, ok := c.(*sdk.Client)
+	if !ok {
+		return nil, ErrClusterMode
+	}
+	return single, nil
+}
+
+// PrimaryClient returns the shared writer for all modes, including primary reads.
+// Boot owns Close on every client returned by this package.
+func PrimaryClient() (sdk.UniversalClient, error) {
 	c := active.Load()
 	if c == nil {
 		return nil, ErrUnavailable
 	}
-	return c, nil
+	return c.primary.client, nil
 }
 
-// Get reads a string using the current handler context. A cache miss returns Nil.
+// ReadClient selects a shared client for read-only commands. Replicas can lag.
+// Native calls bypass the additional transport fallback provided by Get.
+func ReadClient() (sdk.UniversalClient, error) {
+	c := active.Load()
+	if c == nil {
+		return nil, ErrUnavailable
+	}
+	return c.reader().client, nil
+}
+
+// Get prefers replicas when enabled. A miss is final, even during replication lag.
 func Get(key string) (string, error) {
-	c, err := Client()
+	c := active.Load()
+	if c == nil {
+		return "", ErrUnavailable
+	}
+	ctx := requestscope.Context()
+	r := c.reader()
+	value, err := r.client.Get(ctx, key).Result()
+	if err == nil || errors.Is(err, Nil) {
+		if r.failed.CompareAndSwap(true, false) {
+			sdklog.Logger("redis").Info("Redis read connection recovered")
+		}
+		return value, err
+	}
+	// Retry only a replica read lost in transit. Preserve cancellation, misses
+	// and server errors such as WRONGTYPE or an ACL denial.
+	var networkError net.Error
+	if r == &c.primary || ctx.Err() != nil ||
+		!(errors.As(err, &networkError) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		return "", err
+	}
+	if r.failed.CompareAndSwap(false, true) {
+		sdklog.Logger("redis").Warn("Redis replica read failed, falling back to the primary")
+	}
+	return c.primary.client.Get(ctx, key).Result()
+}
+
+// GetPrimary bypasses replicas for read-after-write consistency.
+func GetPrimary(key string) (string, error) {
+	c, err := PrimaryClient()
 	if err != nil {
 		return "", err
 	}
@@ -53,7 +106,7 @@ func Get(key string) (string, error) {
 
 // Set writes a value with an optional expiration. Zero stores a persistent value.
 func Set(key string, value any, ttl time.Duration) error {
-	c, err := Client()
+	c, err := PrimaryClient()
 	if err != nil {
 		return err
 	}
@@ -63,9 +116,9 @@ func Set(key string, value any, ttl time.Duration) error {
 	return c.Set(requestscope.Context(), key, value, ttl).Err()
 }
 
-// Del reports the number of keys removed.
+// Del reports the number of keys removed. Cluster keys must share a hash slot.
 func Del(keys ...string) (int64, error) {
-	c, err := Client()
+	c, err := PrimaryClient()
 	if err != nil {
 		return 0, err
 	}
@@ -75,17 +128,8 @@ func Del(keys ...string) (int64, error) {
 	return c.Del(requestscope.Context(), keys...).Result()
 }
 
-type options struct {
-	Addr, Username, Password string
-	DB                       int
-	TLS                      bool
-	PoolSize                 int `yaml:"pool-size"`
-	MinIdle                  int `yaml:"min-idle"`
-	Timeout                  time.Duration
-}
-
 func configure(cfg boot.Config) (boot.Component, error) {
-	o := options{Addr: "127.0.0.1:6379", PoolSize: 16, Timeout: 3 * time.Second}
+	o := options{PoolSize: 16, Timeout: 3 * time.Second}
 	if err := cfg.Bind("", &o); err != nil {
 		return boot.Component{}, err
 	}
@@ -101,32 +145,17 @@ func (clientLogger) Printf(_ context.Context, format string, args ...any) {
 }
 
 func component(o options) (boot.Component, error) {
-	host, p, err := net.SplitHostPort(o.Addr)
-	port, parseErr := strconv.ParseUint(p, 10, 16)
-	if err != nil || parseErr != nil || host == "" || port == 0 || strings.ContainsAny(host, "/@ \t\r\n") {
-		return boot.Component{}, errors.New("redis: addr must be host:port")
+	if err := o.validate(); err != nil {
+		return boot.Component{}, err
 	}
-	if o.DB < 0 || o.Timeout <= 0 || o.PoolSize < 1 || o.MinIdle < 0 || o.MinIdle > o.PoolSize {
-		return boot.Component{}, errors.New("redis: invalid db, timeout, pool-size or min-idle")
-	}
-	// Bound both the pool and the number of active connections. Disable SDK
-	// retries so a timeout cannot silently replay a write.
-	opts := &sdk.Options{Addr: o.Addr, Username: o.Username, Password: o.Password, DB: o.DB,
-		PoolSize: o.PoolSize, MinIdleConns: o.MinIdle, MaxActiveConns: o.PoolSize,
-		DialTimeout: o.Timeout, ReadTimeout: o.Timeout, WriteTimeout: o.Timeout, PoolTimeout: o.Timeout,
-		ContextTimeoutEnabled: true, MaxRetries: -1,
-	}
-	if o.TLS {
-		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
-	}
-	var c *sdk.Client
+	var c *clients
 	ping := func(ctx context.Context) error {
 		if c == nil {
 			return ErrUnavailable
 		}
 		ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 		defer cancel()
-		if err := c.Ping(ctx).Err(); err != nil {
+		if err := c.ping(ctx); err != nil {
 			return fmt.Errorf("redis: ping: %w", err)
 		}
 		return ctx.Err()
@@ -138,7 +167,7 @@ func component(o options) (boot.Component, error) {
 				return err
 			}
 			sdk.SetLogger(clientLogger{})
-			c = sdk.NewClient(opts)
+			c = o.open()
 			if err := ping(ctx); err != nil {
 				return err
 			}
@@ -147,6 +176,7 @@ func component(o options) (boot.Component, error) {
 			if !active.CompareAndSwap(nil, c) {
 				return errors.New("redis: client already started")
 			}
+			sdklog.Logger("redis").Infof("Redis ready (mode=%s, readFromReplicas=%t)", o.Mode, o.ReadFromReplicas)
 			return nil
 		},
 		Check: ping,
@@ -157,7 +187,7 @@ func component(o options) (boot.Component, error) {
 			active.CompareAndSwap(c, nil)
 			old := c
 			c = nil
-			return old.Close()
+			return old.close()
 		},
 	}, nil
 }
