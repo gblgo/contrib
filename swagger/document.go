@@ -6,6 +6,7 @@
 package swagger
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -19,13 +20,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/gblgo/gbl"
+	"github.com/gblgo/gbl/boot/sdklog"
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3gen"
 )
 
 type object = map[string]any
 
 type schemas struct {
-	definitions object
+	definitions openapi3.Schemas
 	names       map[modelKey]string
+	used        map[string]bool
 	err         error
 }
 
@@ -37,7 +42,7 @@ type modelKey struct {
 }
 
 func (o options) document(routes []gbl.Route) ([]byte, error) {
-	s := schemas{definitions: object{}, names: make(map[modelKey]string)}
+	s := schemas{definitions: openapi3.Schemas{}, names: make(map[modelKey]string), used: make(map[string]bool)}
 	components := object{"schemas": s.definitions}
 	if o.jwt {
 		components["securitySchemes"] = object{"bearerAuth": object{"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}}
@@ -64,7 +69,21 @@ func (o options) document(routes []gbl.Route) ([]byte, error) {
 		}
 		paths[template][strings.ToLower(r.Method)] = op
 	}
-	return json.Marshal(object{"openapi": "3.0.3", "info": object{"title": o.Title, "version": o.Version}, "paths": paths, "components": components})
+	data, err := json.Marshal(object{"openapi": "3.0.3", "info": object{"title": o.Title, "version": o.Version}, "paths": paths, "components": components})
+	if err != nil {
+		return nil, err
+	}
+	// Resolve local references and validate the complete contract before Boot
+	// publishes either endpoint. External references stay disabled.
+	doc, err := openapi3.NewLoader().LoadFromData(data)
+	if err != nil {
+		return nil, fmt.Errorf("swagger: resolve generated document: %w", err)
+	}
+	if err := doc.Validate(context.Background()); err != nil {
+		return nil, fmt.Errorf("swagger: invalid generated document: %w", err)
+	}
+	sdklog.Logger("swagger").Infof("Validated OpenAPI document with %d paths and %d schemas", len(paths), len(s.definitions))
+	return data, nil
 }
 
 // routeSegments ignores empty segments just like the GBL router.
@@ -246,75 +265,109 @@ func isFile(t reflect.Type) bool {
 	return indirect(t) == reflect.TypeFor[multipart.FileHeader]()
 }
 
-// schema records named models before expanding fields, so recursive DTOs
-// resolve through references. A bounded fallback also handles recursive maps.
-func (s *schemas) schema(t reflect.Type, input bool) object {
-	return s.describe(t, input, 0)
+// componentName keeps input and output naming independent, including when
+// distinct packages export models with the same Go type name.
+func (s *schemas) componentName(t reflect.Type, input bool) string {
+	if t.Name() == "" || t == reflect.TypeFor[multipart.FileHeader]() {
+		return ""
+	}
+	key := modelKey{t, input}
+	if name := s.names[key]; name != "" {
+		return name
+	}
+	base := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, t.Name())
+	if input {
+		base += "Input"
+	}
+	name := base
+	for i := 2; s.used[name]; i++ {
+		name = fmt.Sprintf("%s%d", base, i)
+	}
+	s.names[key] = name
+	s.used[name] = true
+	return name
 }
 
-func (s *schemas) describe(t reflect.Type, input bool, depth int) object {
-	if depth > 32 {
+// kin-openapi owns reflection, recursive references and component generation.
+// The hooks translate GBL field names, upload parameters and documentation tags.
+func (s *schemas) schema(t reflect.Type, input bool) object {
+	if s.err != nil {
 		return object{}
 	}
-	t = indirect(t)
-	switch t {
-	case reflect.TypeFor[time.Time]():
-		return object{"type": "string", "format": "date-time"}
-	case reflect.TypeFor[multipart.FileHeader]():
-		return object{"type": "string", "format": "binary"}
-	case reflect.TypeFor[json.RawMessage]():
-		return object{}
-	}
-	switch t.Kind() {
-	case reflect.Bool:
-		return object{"type": "boolean"}
-	case reflect.String:
-		return object{"type": "string"}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return object{"type": "integer"}
-	case reflect.Float32, reflect.Float64:
-		return object{"type": "number"}
-	case reflect.Array, reflect.Slice:
-		if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
-			return object{"type": "string", "format": "byte"}
-		}
-		return object{"type": "array", "items": s.describe(t.Elem(), input, depth+1)}
-	case reflect.Map:
-		return object{"type": "object", "additionalProperties": s.describe(t.Elem(), input, depth+1)}
-	case reflect.Struct:
-		key := modelKey{t, input}
-		if name := s.names[key]; name != "" {
-			return object{"$ref": "#/components/schemas/" + name}
-		}
-		name := strings.Map(func(r rune) rune {
-			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
-				return r
+	gen := openapi3gen.NewGenerator(
+		openapi3gen.UseAllExportedFields(),
+		openapi3gen.CreateComponentSchemas(openapi3gen.ExportComponentSchemasOptions{
+			ExportComponentSchemas: true, ExportTopLevelSchema: true, ExportGenerics: true,
+		}),
+		openapi3gen.CreateTypeNameGenerator(func(model reflect.Type) string { return s.componentName(model, input) }),
+		openapi3gen.CreateFieldNameGenerator(func(f reflect.StructField, fallback string) string {
+			if name, ok := fieldName(f, input); ok {
+				return name
 			}
-			return '_'
-		}, t.Name())
-		if name == "" {
-			name = "Model"
-		}
-		if input {
-			name += "Input"
-		}
-		base := name
-		for i := 2; s.definitions[name] != nil; i++ {
-			name = fmt.Sprintf("%s%d", base, i)
-		}
-		s.names[key] = name
-		props := object{}
-		s.definitions[name] = object{"type": "object", "properties": props}
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			field, ok := fieldName(f, input)
-			if !ok {
-				continue
+			return fallback
+		}),
+		openapi3gen.SchemaCustomizer(func(name string, typ reflect.Type, tag reflect.StructTag, model *openapi3.Schema) error {
+			if typ == reflect.TypeFor[multipart.FileHeader]() {
+				*model = *openapi3.NewStringSchema().WithFormat("binary")
 			}
-			props[field] = s.annotate(s.describe(f.Type, input, depth+1), f.Type, field, tagsOf(f))
-		}
-		return object{"$ref": "#/components/schemas/" + name}
-	default:
+			if typ.Kind() == reflect.Struct && typ != reflect.TypeFor[time.Time]() && typ != reflect.TypeFor[multipart.FileHeader]() {
+				// A tagged field referring to a shared model needs its own
+				// wrapper or the first field's description would leak to others.
+				for i := 0; i < typ.NumField(); i++ {
+					field := typ.Field(i)
+					key, visible := fieldName(field, input)
+					ref := model.Properties[key]
+					if !visible || ref == nil || !strings.HasPrefix(ref.Ref, "#/components/schemas/") {
+						continue
+					}
+					doc := tagsOf(field)
+					if doc.description == "" && !doc.hasExample {
+						continue
+					}
+					wrapper := &openapi3.Schema{AllOf: openapi3.SchemaRefs{ref}}
+					if err := describeField(wrapper, key, field.Type, doc); err != nil {
+						return err
+					}
+					model.Properties[key] = &openapi3.SchemaRef{Value: wrapper}
+				}
+				return nil
+			}
+			example, ok := tag.Lookup("example")
+			return describeField(model, name, typ, fieldDocs{tag.Get("doc"), example, ok})
+		}),
+	)
+	ref, err := gen.NewSchemaRefForValue(reflect.New(t).Interface(), s.definitions)
+	if err != nil {
+		s.err = err
 		return object{}
 	}
+	if ref == nil {
+		return object{}
+	}
+	if ref.Ref != "" {
+		return object{"$ref": ref.Ref}
+	}
+	value, err := ref.Value.MarshalYAML()
+	if err != nil {
+		s.err = err
+		return object{}
+	}
+	return value.(map[string]any)
+}
+
+func describeField(model *openapi3.Schema, name string, t reflect.Type, doc fieldDocs) error {
+	model.Description = doc.description
+	if doc.hasExample {
+		value, err := exampleValue(indirect(t), doc.example)
+		if err != nil {
+			return fmt.Errorf("invalid example for %q (%s): %w", name, t, err)
+		}
+		model.Example = value
+	}
+	return nil
 }

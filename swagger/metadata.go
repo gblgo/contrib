@@ -7,7 +7,6 @@ package swagger
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -121,8 +120,14 @@ func (s *schemas) bodyFields(d paramDocs, schema object, t reflect.Type, pathNam
 			continue
 		}
 		if fields == nil {
-			model := s.definitions[strings.TrimPrefix(ref, "#/components/schemas/")].(object)
-			fields = maps.Clone(model["properties"].(object))
+			model := s.definitions[strings.TrimPrefix(ref, "#/components/schemas/")]
+			if model == nil || model.Value == nil {
+				return schema
+			}
+			fields = object{}
+			for key, property := range model.Value.Properties {
+				fields[key] = property
+			}
 		}
 		fields[name] = s.annotate(s.schema(f.Type, true), f.Type, name, d.take(name, tagsOf(f)))
 	}

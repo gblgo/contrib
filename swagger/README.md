@@ -72,6 +72,16 @@ change the relevant setting. Disabling Swagger releases both reservations.
 
 每个路径参数匹配一段。`POST /swagger/{id}` 和 `GET /:id` 都能匹配保留路径，启动会失败。错误信息会指出请求方法、业务路由和冲突的配置项。可修改业务路由或相应配置，关闭 Swagger 则解除全部保留。
 
+## Schema generation · 模型生成
+
+[kin-openapi](https://github.com/getkin/kin-openapi) generates schemas from Go types, resolves local references and validates the OpenAPI 3.0.3 document before Boot serves Swagger UI. GBL maps route annotations, binding names, `doc` and `example` tags. A field without a JSON tag can appear as `id` in `UserInput` and `Id` in `User`. An operation's `@Param` override stays local to that operation. A malformed document aborts startup. On success the log reports path and schema counts.
+
+[kin-openapi](https://github.com/getkin/kin-openapi) 根据 Go 类型生成模型、解析本地引用，并在 Boot 提供 Swagger UI 前校验 OpenAPI 3.0.3 文档。GBL 负责映射路由注解、绑定名称及 `doc`、`example` 标签。省略 JSON 标签时，`UserInput` 的请求字段为 `id`，`User` 的响应字段为 `Id`。`@Param` 只覆盖当前接口的字段说明。文档无效时启动失败，通过时日志会记录路径数和模型数。
+
+Open `/openapi.json` in the [Swagger example](https://github.com/gblgo/examples/tree/main/microservices/swagger). The response for `GET /users` references `UserPage`, whose `Items.items` points to `#/components/schemas/User`. Compare it with `POST /users/preview`, which uses the same response model.
+
+打开 [Swagger 示例](https://github.com/gblgo/examples/tree/main/microservices/swagger) 的 `/openapi.json`。`GET /users` 的响应引用 `UserPage`，其中 `Items.items` 指向 `#/components/schemas/User`。对比 `POST /users/preview`，两个接口复用同一响应模型。
+
 ## Optional documentation
 
 Basic routes need no extra annotations. The CLI extracts parameter names,
