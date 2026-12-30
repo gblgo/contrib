@@ -1,48 +1,26 @@
-# Object storage
+# Object storage adapters
 
-Use `github.com/gblgo/contrib/storage` in business code. Register one provider
-with a blank import and configure an existing bucket using the
-[Alibaba Cloud OSS](oss/README.md) or [MinIO](minio/README.md) guide.
-Both providers may be imported, but enabling both fails startup. Without
-an enabled provider, operations on valid keys return `storage.ErrUnavailable`.
+Choose [Alibaba Cloud OSS](oss/README.md), [MinIO](minio/README.md) or both.
+This directory groups two independent Go modules. Each owns its SDK, client,
+bucket, credentials, transport and Boot lifecycle. Both use the GBL logger and
+inherit request cancellation. The package you call selects the bucket.
 
-```go
-import (
-    "io"
-    "time"
+| Module | Boot configuration | Next tag |
+| --- | --- | --- |
+| `github.com/gblgo/contrib/storage/oss` | `gbl.storage.oss` | `storage/oss/v0.3.0` |
+| `github.com/gblgo/contrib/storage/minio` | `gbl.storage.minio` | `storage/minio/v0.3.0` |
 
-    "github.com/gblgo/contrib/storage"
-    _ "github.com/gblgo/contrib/storage/oss"
-)
+Use the [source workspace](https://github.com/gblgo/examples/tree/main/microservices#run-from-sibling-checkouts)
+until the new tags are published. See the [dual-client example](https://github.com/gblgo/examples/tree/main/microservices/storage)
+for independent requests to the same object key.
 
-func upload(key string, src io.Reader, size int64) (string, error) {
-    if err := storage.Put(key, src, size); err != nil {
-        return "", err
-    }
-    return storage.PresignGet(key, 10*time.Minute)
-}
+## Migrating from v0.2.0
 
-func download(key string, dst io.Writer) error {
-    src, err := storage.Get(key)
-    if err != nil {
-        return err
-    }
-    defer src.Close()
-    _, err = io.Copy(dst, src)
-    return err
-}
-```
+1. Change the blank import of each adapter you use to a regular import. Remove the parent `github.com/gblgo/contrib/storage` import.
+2. Replace `storage.Put`, `Get`, `Stat`, `Delete`, `PresignGet` and `PresignPut` calls with the corresponding `oss.` or `minio.` calls. Use that package's `ObjectInfo` and `ErrUnavailable`.
+3. Keep your existing YAML sections. Enable both to access both buckets in one process. Each disabled adapter returns its own `ErrUnavailable` for valid keys.
+4. Remove the parent module from local workspace entries. After publication, upgrade the adapters you use and run `go mod tidy` and `go mod verify`.
 
-- `Put(key, reader)` also accepts a stream without an explicit length. Pass
-  the exact byte count when known. The caller owns the reader.
-- `Stat(key)` returns the key, byte size, content type, ETag and last modification time.
-- `Delete(key)` removes the specified object.
-- `PresignGet(key, ttl)` and `PresignPut(key, ttl)` issue temporary URLs for a
-  single key. Use a lifetime between one second and seven days. Treat the URL
-  as a credential and keep it out of logs.
-
-Use UTF-8 keys such as `avatars/42.png` up to 1023 bytes. Empty segments,
-backslashes, dot segments and line breaks are rejected. Authorize the key
-before granting access. The SDK calls inherit request cancellation on the
-serving goroutine. Close download streams before returning from the handler.
-Boot releases the adapter's HTTP connections during shutdown.
+The original `storage/v0.2.0`, `storage/oss/v0.2.0` and `storage/minio/v0.2.0`
+tags remain available. Keep the old modules together at `v0.2.0` until you
+migrate. The new adapters do not register with the old shared API.

@@ -2,7 +2,7 @@
 // Use of this source code is governed by a MIT style
 // license that can be found in the LICENSE file.
 
-// Package oss registers Alibaba Cloud OSS as a GBL object storage provider.
+// Package oss manages an independent OSS client and bucket through GBL Boot.
 package oss
 
 import (
@@ -12,14 +12,16 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	sdk "github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/credentials"
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/transport"
-	"github.com/gblgo/contrib/storage/internal/provider"
 	"github.com/gblgo/gbl"
 	"github.com/gblgo/gbl/boot"
+	"github.com/gblgo/gbl/requestscope"
 )
 
 type options struct {
@@ -52,7 +54,48 @@ func configure(cfg boot.Config) (boot.Component, error) {
 	if (o.Id == "") != (o.Secret == "") || o.Token != "" && o.Id == "" {
 		return boot.Component{}, errors.New("oss: incomplete credentials")
 	}
-	return provider.Component("oss", o.open), nil
+
+	// Only the component that published this client may close its transport.
+	var owned *client
+	return boot.Component{
+		RequestContext: true,
+		Start: func(ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			c, err := o.open(ctx)
+			if err != nil {
+				return err
+			}
+			if !active.CompareAndSwap(nil, c) {
+				c.close()
+				return errors.New("oss: already started")
+			}
+			owned = c
+			gbl.Info("OSS client started", "component", "storage.oss")
+			return nil
+		},
+		Close: func(context.Context) error {
+			if owned != nil && active.CompareAndSwap(owned, nil) {
+				owned.close()
+			}
+			return nil
+		},
+	}, nil
+}
+
+var active atomic.Pointer[client]
+
+// ErrUnavailable indicates that the OSS component has no active client.
+var ErrUnavailable = errors.New("oss: component unavailable")
+
+// ObjectInfo describes the metadata returned by OSS for one object.
+type ObjectInfo struct {
+	Key          string
+	Size         int64
+	ContentType  string
+	ETag         string
+	LastModified time.Time
 }
 
 type client struct {
@@ -62,7 +105,7 @@ type client struct {
 }
 
 // open uses the SDK's environment provider when no explicit key pair is set.
-func (o options) open(ctx context.Context) (provider.Client, error) {
+func (o options) open(ctx context.Context) (*client, error) {
 	creds := credentials.NewEnvironmentVariableCredentialsProvider()
 	if o.Id != "" {
 		creds = credentials.NewStaticCredentialsProvider(o.Id, o.Secret, o.Token)
@@ -102,21 +145,58 @@ func operationError(operation string, err error) error {
 	return err
 }
 
-// Put uses the SDK multipart uploader for large objects and streams whose
-// length is unknown. A known small object needs only one request.
-func (c *client) Put(ctx context.Context, key string, r io.Reader, size int64) error {
+// forKey rejects ambiguous URL paths before handing a key to the SDK.
+func forKey(key string) (*client, error) {
+	if key == "" || len(key) > 1023 || !utf8.ValidString(key) || strings.ContainsAny(key, "\\\x00\r\n") {
+		return nil, errors.New("oss: invalid object key")
+	}
+	for part := range strings.SplitSeq(key, "/") {
+		if part == "" || part == "." || part == ".." {
+			return nil, errors.New("oss: invalid object key segment")
+		}
+	}
+	c := active.Load()
+	if c == nil {
+		return nil, ErrUnavailable
+	}
+	return c, nil
+}
+
+// Put uploads a stream through the OSS SDK. Supply the exact byte count when
+// available. The caller retains ownership of the reader.
+func Put(key string, r io.Reader, sizes ...int64) error {
+	c, err := forKey(key)
+	if err != nil {
+		return err
+	}
+	if r == nil || len(sizes) > 1 || len(sizes) == 1 && sizes[0] < 0 {
+		return errors.New("oss: expected a reader and at most one nonnegative size")
+	}
+	size := int64(-1)
+	if len(sizes) == 1 {
+		size = sizes[0]
+	} else if b, ok := r.(interface{ Len() int }); ok {
+		size = int64(b.Len())
+	}
+	ctx := requestscope.Context()
 	req := &sdk.PutObjectRequest{Bucket: &c.bucket, Key: &key}
 	if size < 0 || size >= sdk.DefaultUploadPartSize {
 		_, err := c.sdk.NewUploader().UploadFrom(ctx, req, r)
 		return operationError("UploadFrom", err)
 	}
 	req.Body, req.ContentLength = r, &size
-	_, err := c.sdk.PutObject(ctx, req)
+	_, err = c.sdk.PutObject(ctx, req)
 	return operationError("PutObject", err)
 }
 
 // Get transfers ownership of the response body to the caller.
-func (c *client) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+// Close the returned stream before the request ends.
+func Get(key string) (io.ReadCloser, error) {
+	c, err := forKey(key)
+	if err != nil {
+		return nil, err
+	}
+	ctx := requestscope.Context()
 	result, err := c.sdk.GetObject(ctx, &sdk.GetObjectRequest{Bucket: &c.bucket, Key: &key})
 	if err != nil {
 		return nil, operationError("GetObject", err)
@@ -125,22 +205,49 @@ func (c *client) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 }
 
 // Delete removes the selected object.
-func (c *client) Delete(ctx context.Context, key string) error {
-	_, err := c.sdk.DeleteObject(ctx, &sdk.DeleteObjectRequest{Bucket: &c.bucket, Key: &key})
+func Delete(key string) error {
+	c, err := forKey(key)
+	if err != nil {
+		return err
+	}
+	ctx := requestscope.Context()
+	_, err = c.sdk.DeleteObject(ctx, &sdk.DeleteObjectRequest{Bucket: &c.bucket, Key: &key})
 	return operationError("DeleteObject", err)
 }
 
 // Stat converts OSS response headers to portable metadata.
-func (c *client) Stat(ctx context.Context, key string) (provider.ObjectInfo, error) {
+func Stat(key string) (ObjectInfo, error) {
+	c, err := forKey(key)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	ctx := requestscope.Context()
 	h, err := c.sdk.HeadObject(ctx, &sdk.HeadObjectRequest{Bucket: &c.bucket, Key: &key})
 	if err != nil {
-		return provider.ObjectInfo{}, operationError("HeadObject", err)
+		return ObjectInfo{}, operationError("HeadObject", err)
 	}
-	return provider.ObjectInfo{Key: key, Size: h.ContentLength, ContentType: sdk.ToString(h.ContentType), ETag: strings.Trim(sdk.ToString(h.ETag), "\""), LastModified: sdk.ToTime(h.LastModified)}, nil
+	return ObjectInfo{Key: key, Size: h.ContentLength, ContentType: sdk.ToString(h.ContentType), ETag: strings.Trim(sdk.ToString(h.ETag), "\""), LastModified: sdk.ToTime(h.LastModified)}, nil
 }
 
-// Presign limits the generated URL to a single operation.
-func (c *client) Presign(ctx context.Context, key string, ttl time.Duration, put bool) (string, error) {
+// PresignGet grants temporary read access to one object. Keep the URL private.
+func PresignGet(key string, ttl time.Duration) (string, error) {
+	return presign(key, ttl, false)
+}
+
+// PresignPut grants temporary write access to one object. Keep the URL private.
+func PresignPut(key string, ttl time.Duration) (string, error) {
+	return presign(key, ttl, true)
+}
+
+func presign(key string, ttl time.Duration, put bool) (string, error) {
+	c, err := forKey(key)
+	if err != nil {
+		return "", err
+	}
+	if ttl < time.Second || ttl > 7*24*time.Hour {
+		return "", errors.New("oss: URL lifetime must be between one second and seven days")
+	}
+	ctx := requestscope.Context()
 	var req any = &sdk.GetObjectRequest{Bucket: &c.bucket, Key: &key}
 	if put {
 		req = &sdk.PutObjectRequest{Bucket: &c.bucket, Key: &key}
@@ -152,5 +259,5 @@ func (c *client) Presign(ctx context.Context, key string, ttl time.Duration, put
 	return result.URL, nil
 }
 
-// Close releases only the transport owned by this adapter.
-func (c *client) Close() { c.http.CloseIdleConnections() }
+// close releases only the transport owned by this adapter.
+func (c *client) close() { c.http.CloseIdleConnections() }
