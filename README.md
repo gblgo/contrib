@@ -8,16 +8,16 @@ configuration and examples.
 | Module | Features |
 | --- | --- |
 | [Zap](logging/zap/README.md) | Structured logging, rotating files, access logs and trace correlation |
-| [Redis](cache/redis/README.md) | Shared go-redis client, key operations and readiness checks |
-| [Database](database/README.md) | Shared `database/sql` pool, connection limits and health checks |
-| [GORM](orm/gorm/README.md) | MySQL, PostgreSQL and SQLite adapters, typed mappers and local transactions |
+| [Redis](cache/redis/README.md) | Standalone, Sentinel, Cluster, replica reads and readiness checks · 单机、哨兵、集群、读写分离与健康检查 |
+| [Database](database/README.md) | Native SQL pools, health and dbresolver/v2 · [PostgreSQL 多数据源与主从读写分离](https://github.com/gblgo/examples/tree/main/microservices/database/postgres) |
+| [GORM](orm/gorm/README.md) | GORM DBResolver and mapper transactions · 官方读写分离插件与事务主库绑定 |
 | [Observability](observability/README.md) | OpenTelemetry tracing and Prometheus metrics for HTTP servers and clients |
 | [JWT](security/jwt/README.md) | RS256 token issuance, Bearer authentication and request claims |
-| [Casbin](security/casbin/README.md) | Route authorization with file or database policies |
+| [Casbin](security/casbin/README.md) | File policies and Casbin GORM adapter · 文件策略与官方数据库适配器 |
 | [Object storage](storage/README.md) | Streaming reads and writes, metadata, deletion and signed URLs |
 | [Alibaba Cloud OSS](storage/oss/README.md) | OSS SDK v2 provider for object storage |
 | [MinIO](storage/minio/README.md) | MinIO Go SDK provider for object storage |
-| [Swagger](swagger/README.md) | OpenAPI 3 generation and an embedded Swagger UI |
+| [Swagger](swagger/README.md) | kin-openapi and embedded Swagger UI · 模型生成与 OpenAPI 校验 |
 
 Import the required adapters, enable their sections in `application.yaml` and
 start with `gbl run`. All adapters use the application logger. In a source
