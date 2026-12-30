@@ -3,7 +3,6 @@ module github.com/gblgo/contrib/storage/minio
 go 1.27
 
 require (
-	github.com/gblgo/contrib/storage v0.2.0
 	github.com/gblgo/gbl v0.2.0
 	github.com/gblgo/gbl/boot v0.2.0
 	github.com/minio/minio-go/v7 v7.4.1

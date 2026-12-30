@@ -2,7 +2,7 @@
 // Use of this source code is governed by a MIT style
 // license that can be found in the LICENSE file.
 
-// Package minio registers MinIO as a GBL object storage provider.
+// Package minio manages an independent MinIO client and bucket through GBL Boot.
 package minio
 
 import (
@@ -14,11 +14,13 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
-	"github.com/gblgo/contrib/storage/internal/provider"
 	"github.com/gblgo/gbl"
 	"github.com/gblgo/gbl/boot"
+	"github.com/gblgo/gbl/requestscope"
 	sdk "github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/minio/minio-go/v7/pkg/s3utils"
@@ -50,7 +52,48 @@ func configure(cfg boot.Config) (boot.Component, error) {
 	if o.AccessKey == "" || o.SecretKey == "" {
 		return boot.Component{}, errors.New("minio: access key and secret key are required")
 	}
-	return provider.Component("minio", o.open), nil
+
+	// Only the component that published this client may close its transport.
+	var owned *client
+	return boot.Component{
+		RequestContext: true,
+		Start: func(ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			c, err := o.open()
+			if err != nil {
+				return err
+			}
+			if !active.CompareAndSwap(nil, c) {
+				c.close()
+				return errors.New("minio: already started")
+			}
+			owned = c
+			gbl.Info("MinIO client started", "component", "storage.minio")
+			return nil
+		},
+		Close: func(context.Context) error {
+			if owned != nil && active.CompareAndSwap(owned, nil) {
+				owned.close()
+			}
+			return nil
+		},
+	}, nil
+}
+
+var active atomic.Pointer[client]
+
+// ErrUnavailable indicates that the MinIO component has no active client.
+var ErrUnavailable = errors.New("minio: component unavailable")
+
+// ObjectInfo describes the metadata returned by MinIO for one object.
+type ObjectInfo struct {
+	Key          string
+	Size         int64
+	ContentType  string
+	ETag         string
+	LastModified time.Time
 }
 
 type client struct {
@@ -59,7 +102,7 @@ type client struct {
 	transport *http.Transport
 }
 
-func (o options) open(context.Context) (provider.Client, error) {
+func (o options) open() (*client, error) {
 	tr, err := sdk.DefaultTransport(o.Secure)
 	if err != nil {
 		return nil, err
@@ -89,14 +132,52 @@ func (errorTrace) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Put lets the SDK choose multipart uploads for large or unknown-size streams.
-func (c *client) Put(ctx context.Context, key string, r io.Reader, size int64) error {
-	_, err := c.sdk.PutObject(ctx, c.bucket, key, r, size, sdk.PutObjectOptions{})
+// forKey rejects ambiguous URL paths before handing a key to the SDK.
+func forKey(key string) (*client, error) {
+	if key == "" || len(key) > 1023 || !utf8.ValidString(key) || strings.ContainsAny(key, "\\\x00\r\n") {
+		return nil, errors.New("minio: invalid object key")
+	}
+	for part := range strings.SplitSeq(key, "/") {
+		if part == "" || part == "." || part == ".." {
+			return nil, errors.New("minio: invalid object key segment")
+		}
+	}
+	c := active.Load()
+	if c == nil {
+		return nil, ErrUnavailable
+	}
+	return c, nil
+}
+
+// Put uploads a stream through the MinIO SDK. Supply the exact byte count when
+// available. The caller retains ownership of the reader.
+func Put(key string, r io.Reader, sizes ...int64) error {
+	c, err := forKey(key)
+	if err != nil {
+		return err
+	}
+	if r == nil || len(sizes) > 1 || len(sizes) == 1 && sizes[0] < 0 {
+		return errors.New("minio: expected a reader and at most one nonnegative size")
+	}
+	size := int64(-1)
+	if len(sizes) == 1 {
+		size = sizes[0]
+	} else if b, ok := r.(interface{ Len() int }); ok {
+		size = int64(b.Len())
+	}
+	ctx := requestscope.Context()
+	_, err = c.sdk.PutObject(ctx, c.bucket, key, r, size, sdk.PutObjectOptions{})
 	return err
 }
 
 // Get forces the SDK's lazy lookup so missing objects fail before the first read.
-func (c *client) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+// Close the returned stream before the request ends.
+func Get(key string) (io.ReadCloser, error) {
+	c, err := forKey(key)
+	if err != nil {
+		return nil, err
+	}
+	ctx := requestscope.Context()
 	obj, err := c.sdk.GetObject(ctx, c.bucket, key, sdk.GetObjectOptions{})
 	if err != nil {
 		return nil, err
@@ -109,23 +190,49 @@ func (c *client) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 }
 
 // Delete removes the selected object.
-func (c *client) Delete(ctx context.Context, key string) error {
+func Delete(key string) error {
+	c, err := forKey(key)
+	if err != nil {
+		return err
+	}
+	ctx := requestscope.Context()
 	return c.sdk.RemoveObject(ctx, c.bucket, key, sdk.RemoveObjectOptions{})
 }
 
 // Stat converts MinIO response headers to portable metadata.
-func (c *client) Stat(ctx context.Context, key string) (provider.ObjectInfo, error) {
+func Stat(key string) (ObjectInfo, error) {
+	c, err := forKey(key)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	ctx := requestscope.Context()
 	h, err := c.sdk.StatObject(ctx, c.bucket, key, sdk.StatObjectOptions{})
 	if err != nil {
-		return provider.ObjectInfo{}, err
+		return ObjectInfo{}, err
 	}
-	return provider.ObjectInfo{Key: key, Size: h.Size, ContentType: h.ContentType, ETag: h.ETag, LastModified: h.LastModified}, nil
+	return ObjectInfo{Key: key, Size: h.Size, ContentType: h.ContentType, ETag: h.ETag, LastModified: h.LastModified}, nil
 }
 
-// Presign limits the generated URL to a single operation.
-func (c *client) Presign(ctx context.Context, key string, ttl time.Duration, put bool) (string, error) {
+// PresignGet grants temporary read access to one object. Keep the URL private.
+func PresignGet(key string, ttl time.Duration) (string, error) {
+	return presign(key, ttl, false)
+}
+
+// PresignPut grants temporary write access to one object. Keep the URL private.
+func PresignPut(key string, ttl time.Duration) (string, error) {
+	return presign(key, ttl, true)
+}
+
+func presign(key string, ttl time.Duration, put bool) (string, error) {
+	c, err := forKey(key)
+	if err != nil {
+		return "", err
+	}
+	if ttl < time.Second || ttl > 7*24*time.Hour {
+		return "", errors.New("minio: URL lifetime must be between one second and seven days")
+	}
+	ctx := requestscope.Context()
 	var u *url.URL
-	var err error
 	if put {
 		u, err = c.sdk.PresignedPutObject(ctx, c.bucket, key, ttl)
 	} else {
@@ -137,5 +244,5 @@ func (c *client) Presign(ctx context.Context, key string, ttl time.Duration, put
 	return u.String(), nil
 }
 
-// Close releases only the transport owned by this adapter.
-func (c *client) Close() { c.transport.CloseIdleConnections() }
+// close releases only the transport owned by this adapter.
+func (c *client) close() { c.transport.CloseIdleConnections() }

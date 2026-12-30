@@ -1,11 +1,45 @@
 # Alibaba Cloud OSS
 
-Register the official Alibaba Cloud OSS Go SDK v2 adapter and use the
-[shared storage API](../README.md).
+Use the official Alibaba Cloud OSS Go SDK v2 through this independent Boot module.
+The module works on its own or alongside MinIO. It has its own credentials,
+client and bucket. Use the [source workspace](https://github.com/gblgo/examples/tree/main/microservices#run-from-sibling-checkouts)
+until `storage/oss/v0.3.0` is published. Then install it with
+`go get github.com/gblgo/contrib/storage/oss@v0.3.0`.
+See the [migration guide](../README.md#migrating-from-v020) for existing applications.
 
 ```go
-import _ "github.com/gblgo/contrib/storage/oss"
+import (
+    "io"
+    "time"
+
+    "github.com/gblgo/contrib/storage/oss"
+)
+
+func upload(key string, src io.Reader, size int64) (string, error) {
+    if err := oss.Put(key, src, size); err != nil {
+        return "", err
+    }
+    return oss.PresignGet(key, 5*time.Minute)
+}
+
+func download(key string, dst io.Writer) error {
+    src, err := oss.Get(key)
+    if err != nil {
+        return err
+    }
+    defer src.Close()
+    _, err = io.Copy(dst, src)
+    return err
+}
 ```
+
+- `oss.Put(key, reader)` also accepts streams of unknown length. The caller owns the reader.
+- `oss.Stat(key)` returns `oss.ObjectInfo` with size, content type, ETag and modification time. `oss.Delete(key)` removes the object.
+- `oss.PresignPut(key, ttl)` signs uploads. Signed links last one second to seven days. Keep them out of logs.
+- Use authorized UTF-8 keys of up to 1023 bytes. Empty segments, dot segments, backslashes and line breaks are rejected.
+- A valid operation with no active Alibaba Cloud OSS client returns `oss.ErrUnavailable`. Requests inherit cancellation. Boot closes this client's idle connections at shutdown.
+
+## Configuration
 
 ```yaml
 gbl:
