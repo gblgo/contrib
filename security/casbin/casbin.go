@@ -7,7 +7,6 @@ package casbin
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -20,9 +19,7 @@ import (
 	sdk "github.com/casbin/casbin/v3"
 	"github.com/casbin/casbin/v3/log"
 	"github.com/casbin/casbin/v3/model"
-	"github.com/casbin/casbin/v3/persist"
 	fileadapter "github.com/casbin/casbin/v3/persist/file-adapter"
-	"github.com/gblgo/contrib/database"
 	"github.com/gblgo/gbl"
 	"github.com/gblgo/gbl/boot"
 	"github.com/gblgo/gbl/boot/sdklog"
@@ -41,6 +38,7 @@ type service struct {
 	options
 	mu     sync.Mutex
 	engine atomic.Pointer[sdk.SyncedEnforcer]
+	driver string
 }
 
 var active atomic.Pointer[service]
@@ -61,6 +59,11 @@ func configure(cfg boot.Config) (boot.Component, error) {
 		}
 	}
 	s := &service{options: o}
+	if o.Policy == "database" {
+		if err := cfg.Bind("datasource.driver", &s.driver); err != nil {
+			return boot.Component{}, err
+		}
+	}
 	return boot.Component{
 		RequestContext: true,
 		Authorize:      s.authorize,
@@ -132,28 +135,24 @@ func (s *service) load(ctx context.Context) (err error) {
 	}
 	e.SetLogger(logger)
 	if s.Policy == "database" {
-		if err := loadDatabase(ctx, m); err != nil {
-			return fmt.Errorf("casbin: load database policy: %w", err)
+		adapter, err := s.databaseAdapter()
+		if err != nil {
+			return fmt.Errorf("casbin: configure database policy: %w", err)
 		}
-		// Apply the same ordering as Casbin's file adapter before linking roles.
-		if err := m.SortPoliciesBySubjectHierarchy(); err != nil {
-			return err
-		}
-		if err := m.SortPoliciesByPriority(); err != nil {
-			return err
-		}
-		if err := e.BuildRoleLinks(); err != nil {
-			return err
-		}
+		e.SetAdapter(policyLoad{adapter, ctx})
 	} else {
 		e.SetAdapter(fileadapter.NewAdapter(s.Policy))
-		// The enforcer is still private. The base loader emits SDK policy events.
-		if err := e.Enforcer.LoadPolicy(); err != nil {
-			return fmt.Errorf("casbin: load file policy: %w", err)
-		}
+	}
+	// Let Casbin load, sort and link rules for both persistence modes.
+	if err := e.Enforcer.LoadPolicy(); err != nil {
+		return fmt.Errorf("casbin: load policy: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// A reload may run in a request. Never retain that request in the engine.
+	if load, ok := e.GetAdapter().(policyLoad); ok {
+		e.SetAdapter(load.Adapter)
 	}
 	s.engine.Store(e)
 	return nil
@@ -171,38 +170,6 @@ func logEvent(entry *log.LogEntry) error {
 		sdklog.Logger("casbin").Debug("Casbin access granted")
 	}
 	return nil
-}
-
-// loadDatabase reads the conventional casbin_rule table using the application
-// pool. The adapter never migrates, writes to, or closes the datasource.
-func loadDatabase(ctx context.Context, m model.Model) error {
-	db, err := database.DB()
-	if err != nil {
-		return err
-	}
-	rows, err := db.QueryContext(ctx, "SELECT ptype, v0, v1, v2, v3, v4, v5 FROM casbin_rule ORDER BY id")
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var typ string
-		var v [6]sql.NullString
-		if err := rows.Scan(&typ, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]); err != nil {
-			return err
-		}
-		rule := []string{typ}
-		for _, col := range v {
-			rule = append(rule, col.String)
-		}
-		for len(rule) > 1 && rule[len(rule)-1] == "" {
-			rule = rule[:len(rule)-1]
-		}
-		if err := persist.LoadPolicyArray(rule, m); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
 }
 
 // Enforce checks an explicit subject, object and action against the live policy.
