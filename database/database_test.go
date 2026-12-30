@@ -76,7 +76,7 @@ func TestPool(t *testing.T) {
 }
 
 func TestFailedStart(t *testing.T) {
-	if _, err := component(options{Driver: "gbltest", DSN: "valid", Timeout: time.Second, seataAT: true}); err == nil {
+	if _, err := component(options{Driver: "gbltest", DSN: "valid", Timeout: time.Second, seataMode: "at"}); err == nil {
 		t.Fatal("Seata AT must not silently use an unsupported driver")
 	}
 	for _, dsn := range []string{"secret-password", "timeout"} {
