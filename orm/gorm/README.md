@@ -144,7 +144,7 @@ If a custom method declares an `error` result, the caller can handle it and cont
 
 Asynchronous tasks do not inherit the transaction. The native pool returned by `database.DB()` also runs outside it. Use `orm.DB()` for native GORM operations within the same transaction. Sessions inherit the current request's cancellation and deadline. Never cache a session across requests. With Seata Go v2.2.0, XA disables connection reuse on the default primary to isolate rollbacks. This overrides idle count and lifetime settings and adds connection setup cost. For PostgreSQL AT, prefer parameterized Mapper SQL with unquoted lowercase names. The SDK may reject GORM-generated quoted identifiers. For writes across services, see [Seata global transactions](https://github.com/lutme/cloud-alibaba/blob/main/seata/README.md).
 
-Run `go test -count=1 -v ./...` to test pool sharing, transactions, cancellation, readiness and shutdown. Integration tests require CGO and use SQLite by default. Set `GBL_TEST_MYSQL_DSN` or `GBL_TEST_POSTGRES_DSN` to test another database. Use a dedicated test database with permission to create temporary tables.
+If you have the local test files, run `go test -count=1 -v ./...` to test pool sharing, transactions, cancellation, readiness and shutdown. Integration tests require CGO and use SQLite by default. Set `GBL_TEST_MYSQL_DSN` or `GBL_TEST_POSTGRES_DSN` to test another database. Use a dedicated test database with permission to create temporary tables.
 
 The [database example](https://github.com/lutme/examples/blob/main/microservices/database/README.md) includes CLI acceptance tests for mappers and transactions.
 

@@ -8,13 +8,8 @@
 *.so
 *.dylib
 
-# Local audit tests
+# Keep Go tests local.
 *_test.go
-!/cache/redis/redis_test.go
-!/database/database_test.go
-!/observability/otel/otel_test.go
-!/observability/prometheus/prometheus_test.go
-!/orm/gorm/integration_test.go
 
 # Test binary, built with `go test -c`
 *.test

@@ -129,6 +129,6 @@ Helpers inherit the request context. On a replica transport failure, `Get` tries
 
 ## Local checks · 本地验证
 
-Run `go test -race ./...` in this module. Set `GBL_REDIS_TEST_ADDR` to an isolated loopback instance and optionally `GBL_REDIS_TEST_PASSWORD` for the single-node integration check. For live routing and failover checks, follow the [example guide](https://github.com/gblgo/examples/tree/main/microservices/redis).
+If you have the local test files, run `go test -race ./...` in this module. Set `GBL_REDIS_TEST_ADDR` to an isolated loopback instance and optionally `GBL_REDIS_TEST_PASSWORD` for the single-node integration check. For live routing and failover checks, follow the [example guide](https://github.com/gblgo/examples/tree/main/microservices/redis).
 
-单机集成检查使用上述环境变量指定隔离的本机实例。主从、哨兵和集群的联调步骤见官方示例。
+单机集成检查需要本地测试文件，使用上述环境变量指定隔离的本机实例。主从、哨兵和集群的联调步骤见官方示例。
