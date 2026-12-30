@@ -105,6 +105,7 @@ gbl:
     enabled: true
     driver: pgx
     dsn: "${PG_PRIMARY_DSN}"
+    conn-max-lifetime: 30s
     replicas:
       - "${PG_REPLICA_1_DSN}"
       - "${PG_REPLICA_2_DSN}"
@@ -123,3 +124,17 @@ Set up [physical streaming replication](https://www.postgresql.org/docs/17/warm-
 In the tagged demo, repeat `GET /postgres/route/sql` to inspect the actual server selected by `ReadDB()`. Compare `/sql/count` with `/reporting/count`. On PostgreSQL 17.7, reads alternated across two live standbys, fell back to the primary after both were marked down and resumed rotation on recovery. A reachable standby can still lag. Use `WithPrimary` for immediate read-after-write.
 
 在带 `postgres_demo` 标签的示例中连续访问 `GET /postgres/route/sql`，查看 `ReadDB()` 实际选中的节点，再对比 `/sql/count` 和 `/reporting/count`。PostgreSQL 17.7 实测普通读轮询两台备库，两台都被标记离线后回主，恢复后重新轮询。能够连接的备库仍可能有回放延迟，要求写后立即可见时用 `WithPrimary`。
+
+## Database failover checks · 数据库故障验证
+
+**MySQL 8.0.46.** The [cluster example](https://github.com/gblgo/examples/tree/main/microservices/database) used one source and two `super_read_only` replicas with GTID auto-positioning. With no other traffic, four calls to `/count` and then four to `/sql/count` each split 2+2. Pausing each applier preserved Ada on the replicas while the transaction and forced primary read returned Grace. After the next health check, one offline replica shifted all reads to the other. With both offline, new reads used the primary. After restart and GTID catch-up, the 2+2 split returned. Use the [status queries](https://github.com/gblgo/examples/blob/main/microservices/database/mysql/replication-status.sql) to check the result. The MySQL source stayed online.
+
+**PostgreSQL 17.7.** In the [promotion exercise](https://github.com/gblgo/examples/tree/main/microservices/database/postgres), the pgx primary DSN listed both candidates with `target_session_attrs=primary`. After stopping port 15432, PostgreSQL promoted 15433 and the remaining standby followed it. The same GBL process read the new primary, committed an update and inserted a row. Both reached 15434. GBL never promotes a database or replays a failed write.
+
+pgx checks roles at connection time. A former standby can serve reads over an existing connection after promotion. The sample sets `conn-max-lifetime: 30s` and gives the first reader a second standby candidate. Both read paths converged on 15434 after pool renewal. This limit applies to every pool in the example. Size it for your deployment. For strict reader isolation, use a role-aware database endpoint and drain old sessions.
+
+**MySQL 8.0.46**　[集群示例](https://github.com/gblgo/examples/tree/main/microservices/database)采用 GTID 自动定位，一主两从，从库开启 `super_read_only`。无其他请求时，`/count` 和 `/sql/count` 各请求四次，两条路径各自按 2+2 分配。暂停回放后，从库仍为 Ada，事务和强制读主返回 Grace。健康检查识别掉线后，单从离线时只读另一台，双从离线时新查询回主。重启并追平 GTID 后恢复 2+2 分配。可用[状态查询脚本](https://github.com/gblgo/examples/blob/main/microservices/database/mysql/replication-status.sql)复核。此场景中 MySQL 主库持续在线。
+
+**PostgreSQL 17.7**　[提升演练](https://github.com/gblgo/examples/tree/main/microservices/database/postgres)使用 pgx 多地址连接串和 `target_session_attrs=primary`。停止 15432 后，由 PostgreSQL 将 15433 提升为新主库，并让剩余备库跟随新主。原 GBL 进程连上新主库后完成了事务更新和新增，两次写入均复制到 15434。GBL 不执行选主或失败写入重放。
+
+pgx 仅在新建连接时检查角色，已经升主的节点可能通过旧连接继续承担读流量。示例为第一个读池提供备用地址，并设置 `conn-max-lifetime: 30s`。连接更新后两条读路径都转到 15434。此参数作用于示例的全部连接池，生产环境请按负载调整。严格隔离读流量时还需按角色路由的数据库入口及旧连接排空。

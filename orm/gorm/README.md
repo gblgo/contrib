@@ -130,6 +130,12 @@ The diagnostic endpoints expose PostgreSQL metadata and require the demo tag. Wi
 
 诊断接口会返回 PostgreSQL 节点信息，仅限演示构建。实测暂停两台 PostgreSQL 17.7 备库的 WAL 回放后，`PATCH /users/42/Grace` 在事务中将 Ada 改名并读回 Grace。`GET /users/42/primary` 也返回 Grace，普通的 `GET /users/42` 在回放追平前仍返回 Ada。
 
+### Reader and primary changes / 读库与主库切换
+
+The [MySQL and PostgreSQL examples](https://github.com/gblgo/examples/tree/main/microservices/database) use Boot pools throughout. In MySQL 8.0.46, Mapper and native SQL reads both fell back to the primary after two GTID replicas went offline, then resumed rotation. In PostgreSQL 17.7, a multi-host pgx DSN let the same process start new transactions on a promoted primary. Role checks run on connect. Set an appropriate connection lifetime and allow old reader sessions to drain.
+
+[MySQL 和 PostgreSQL 示例](https://github.com/gblgo/examples/tree/main/microservices/database)始终复用 Boot 的连接池。MySQL 8.0.46 两台 GTID 从库都离线后，Mapper 和原生 SQL 都回主，恢复后重新轮询。PostgreSQL 17.7 实测 pgx 多地址连接串让同一进程在新主库开启事务。角色校验发生在建连时，需合理配置连接寿命，并为旧读连接留出排空时间。
+
 ## Transactions
 
 Add `// @Transactional` to a package-level function. Mapper calls and `orm.DB()` share the same GORM transaction throughout the synchronous call chain. Nested transactions use GORM savepoints. The function can return business values. A non-nil final `error` triggers rollback. A panic rolls back the transaction before propagating the original panic value.
