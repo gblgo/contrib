@@ -58,6 +58,16 @@ type options struct {
 
 var seataDriver func(mode, driver string) (string, error)
 
+// ConfigureSeataXAPool keeps a rolled-back XA session out of subsequent branches.
+// Seata Go v2.2.0 clears its rollback flag in Close but not in ResetSession.
+// A positive lifetime also expires connections handed directly to waiting callers
+// when the pool is full. It does not interrupt an active transaction.
+func ConfigureSeataXAPool(db *sql.DB) {
+	db.SetMaxIdleConns(0)
+	db.SetConnMaxLifetime(time.Nanosecond)
+	sdklog.Logger("database").Info("Seata XA connection reuse disabled to isolate branch rollbacks")
+}
+
 // RegisterSeataDriver lets the optional adapter select its SDK driver without
 // making applications that only use database/sql import Seata.
 func RegisterSeataDriver(resolve func(mode, driver string) (string, error)) {
@@ -208,7 +218,8 @@ func component(o options) (boot.Component, error) {
 				}
 				driver := spec.driver
 				// Only the default primary joins the SDK's SQL resource manager.
-				if primaryDriver != "" && spec.name == DefaultSource && spec.replica == 0 {
+				seataPrimary := primaryDriver != "" && spec.name == DefaultSource && spec.replica == 0
+				if seataPrimary {
 					driver = primaryDriver
 				}
 				db, err := sql.Open(driver, spec.dsn)
@@ -223,6 +234,9 @@ func component(o options) (boot.Component, error) {
 				}
 				db.SetConnMaxLifetime(o.Lifetime)
 				db.SetConnMaxIdleTime(o.IdleTime)
+				if seataPrimary && strings.EqualFold(o.seataMode, "xa") {
+					ConfigureSeataXAPool(db)
+				}
 			}
 			if err := pools.startChecks(ctx); err != nil {
 				return err

@@ -104,7 +104,7 @@ err := database.WithSource("reporting", func() error {
 
 `@Transactional` and `orm.Transaction` stay on the selected primary. Switching sources inside a transaction returns an error. Seata global transactions and trusted inbound XID branches use the default MySQL or PostgreSQL primary. Starting a global transaction on a named source is rejected. Obtain a fresh `orm.DB()` per request. See the MySQL `cluster` profile in the [official example](https://github.com/gblgo/examples/tree/main/microservices/database).
 
-`@Transactional` 和 `orm.Transaction` 固定使用当前主库，事务内切换到其他数据源会报错。Seata 全局事务及携带受信任 XID 的分支使用默认 MySQL 或 PostgreSQL 主库，不允许在命名库上开启全局事务。不要跨请求缓存 `orm.DB()`。见[官方示例](https://github.com/gblgo/examples/tree/main/microservices/database)的 MySQL `cluster` 配置。
+`@Transactional` 和 `orm.Transaction` 固定使用当前主库，事务内切换到其他数据源会报错。Seata 全局事务及携带受信任 XID 的分支使用默认 MySQL 或 PostgreSQL 主库，不允许在命名库上开启全局事务。不要跨请求缓存 `orm.DB()`。使用 Seata Go v2.2.0 时，XA 模式会禁用默认主库的连接复用，避免回滚状态影响后续分支。此策略覆盖空闲连接数和连接寿命设置，增加建连开销。见[官方示例](https://github.com/gblgo/examples/tree/main/microservices/database)的 MySQL `cluster` 配置。
 
 ## PostgreSQL · Verify Mapper routing / 验证 Mapper 路由
 
@@ -136,7 +136,7 @@ Add `// @Transactional` to a package-level function. Mapper calls and `orm.DB()`
 
 If a custom method declares an `error` result, the caller can handle it and continue, return it or call `panic(err)`. Without an `error` result, SQL failures trigger a panic automatically. On a normal return, the framework attempts to commit. The commit may still fail if the database has aborted the transaction. For example, after a PostgreSQL statement error, roll back to a savepoint before continuing. Updating zero rows is a valid SQL result. Check the affected row count if your application requires a match.
 
-Asynchronous tasks do not inherit the transaction. The native pool returned by `database.DB()` also runs outside it. Use `orm.DB()` for native GORM operations within the same transaction. Sessions inherit the current request's cancellation and deadline. Never cache a session across requests. For PostgreSQL AT, prefer parameterized Mapper SQL with unquoted lowercase names. The SDK may reject GORM-generated quoted identifiers. For writes across services, see [Seata global transactions](https://github.com/lutme/cloud-alibaba/blob/main/seata/README.md).
+Asynchronous tasks do not inherit the transaction. The native pool returned by `database.DB()` also runs outside it. Use `orm.DB()` for native GORM operations within the same transaction. Sessions inherit the current request's cancellation and deadline. Never cache a session across requests. With Seata Go v2.2.0, XA disables connection reuse on the default primary to isolate rollbacks. This overrides idle count and lifetime settings and adds connection setup cost. For PostgreSQL AT, prefer parameterized Mapper SQL with unquoted lowercase names. The SDK may reject GORM-generated quoted identifiers. For writes across services, see [Seata global transactions](https://github.com/lutme/cloud-alibaba/blob/main/seata/README.md).
 
 Run `go test -count=1 -v ./...` to test pool sharing, transactions, cancellation, readiness and shutdown. Integration tests require CGO and use SQLite by default. Set `GBL_TEST_MYSQL_DSN` or `GBL_TEST_POSTGRES_DSN` to test another database. Use a dedicated test database with permission to create temporary tables.
 

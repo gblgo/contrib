@@ -53,6 +53,8 @@ Set `driver` to the name the driver registers with `database/sql`. Use the drive
 - Use `BeginTx` for local transactions with native SQL. [GORM](../orm/gorm/README.md) binds `@Transactional` to synchronous GORM sessions and mappers. Calls made directly on the pool run outside that local transaction.
 - For [Seata](https://github.com/gblgo/cloud-alibaba/blob/main/seata/README.md), keep `driver: mysql` or `driver: pgx` and set `GBL_DATASOURCE_DSN`. The adapter selects the official AT or XA driver only for the default primary. Use `seata.Branch` for SQL under the current XID. TCC and Saga use native pools and business-managed compensation.
 - 启用 Seata 时，保留 `mysql` 或 `pgx` 方言。由 `gbl.cloud.seata.mode` 选择默认主库的 AT 或 XA 驱动。AT 需要每个库的 `undo_log`，PostgreSQL XA 需要预备事务。TCC 和 Saga 保留普通连接池，由业务实现补偿。
+- Seata Go v2.2.0 can retain a rollback flag when an XA connection is reused. In the MySQL drill, repeated rollbacks left a branch `ACTIVE` and the next order returned 503. For `mode: xa`, GBL retires each connection on return to the shared default primary pool or standalone Seata pool. This overrides the idle count and lifetime for that pool and adds connection setup cost. The open connection limit still applies. A checked-out transaction keeps its connection. Replicas, named sources and other modes retain their pool settings.
+- Seata Go v2.2.0 复用 XA 连接时可能保留上一次的回滚标记。MySQL 实测连续回滚后分支仍为 `ACTIVE`，下一笔订单返回 503。配置 `mode: xa` 时，GBL 在连接归还时关闭它，范围仅限共享数据源的默认主库或 Seata 独立连接池。此策略覆盖该池的空闲连接数和连接寿命设置，增加建连开销。最大连接数仍生效，已借出的事务连接不会被中断。读库、命名数据源和其他模式保留原池配置。
 
 ## Named sources and read replicas · 命名数据源和只读副本
 
