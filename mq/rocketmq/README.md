@@ -36,7 +36,7 @@ func reserve(order Order) error {
 }
 ```
 
-Send accepts a stable business key and a JSON-encodable payload. Use `SendContext(ctx, topic, key, value)` for an explicit deadline. Synchronous `Send` inherits the handler context. A timeout leaves the outcome uncertain. Retrying with the same business identifier requires consumer-side deduplication.
+Send accepts a stable business key and a JSON-encodable payload. Use `SendContext(ctx, topic, key, value)` for an explicit deadline. Synchronous `Send` inherits the HTTP handler or message consumer context on the current goroutine. The consumer scope ends before ACK, which uses its own timeout. Pass an explicit context to independently launched work. A timeout leaves the outcome uncertain. Retrying with the same business identifier requires consumer-side deduplication.
 
 Use `func(ctx context.Context, order Order) error` when the handler needs the processing deadline or delivery metadata. `rocketmq.FromContext(ctx)` returns the message identifier, topic, keys and attempt number. A consumer-only app using a plain handler should keep a blank import of the adapter for `go mod tidy`. Register each topic once. For manual registration, call `Subscribe` or `SubscribeContext` during initialization and omit the annotation.
 
