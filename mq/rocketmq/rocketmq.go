@@ -76,9 +76,9 @@ func SendContext[T any](ctx context.Context, topic, key string, value T) error {
 
 // Metadata is available during a consumer call through FromContext.
 type Metadata struct {
-	Id, Topic string
-	Keys      []string
-	Attempt   int32
+	Id, Topic string   // Broker message identifier and source topic.
+	Keys      []string // Read-only business keys supplied by the producer.
+	Attempt   int32    // Delivery attempt number reported by the broker.
 }
 type metadataKey struct{}
 

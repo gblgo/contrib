@@ -106,8 +106,10 @@ func Reload() error {
 func (s *service) load(ctx context.Context) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	loaded := false
 	defer func() {
-		if recover() != nil {
+		if !loaded && err == nil {
+			_ = recover()
 			err = errors.New("casbin: invalid model or policy")
 		}
 	}()
@@ -155,6 +157,7 @@ func (s *service) load(ctx context.Context) (err error) {
 		e.SetAdapter(load.Adapter)
 	}
 	s.engine.Store(e)
+	loaded = true
 	return nil
 }
 

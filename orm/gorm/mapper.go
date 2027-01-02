@@ -123,7 +123,7 @@ func list[T any](offset, limit int) ([]T, error) {
 	return rows, err
 }
 
-// Select executes a Mapper query with GORM's named parameters. A missing
+// Select executes a Mapper query with named or positional arguments. A missing
 // row yields the zero value (nil for pointers) or an empty result slice.
 func Select[T any](query string, args ...any) (T, error) {
 	var value T

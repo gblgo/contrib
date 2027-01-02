@@ -17,6 +17,7 @@ import (
 
 	"github.com/gblgo/gbl"
 	"github.com/gblgo/gbl/boot"
+	"github.com/gblgo/gbl/requestscope"
 )
 
 type producer interface {
@@ -94,9 +95,11 @@ func (s *service) start(ctx context.Context, open opener) error {
 	opened := make(chan result)
 	go func() {
 		var x result
+		completed := false
 		defer func() {
-			if v := recover(); v != nil {
-				x.err = fmt.Errorf("rocketmq: SDK startup panic: %v", v)
+			if !completed {
+				_ = recover()
+				x.err = errors.New("rocketmq: SDK startup panicked")
 			}
 			select {
 			case opened <- x:
@@ -105,6 +108,7 @@ func (s *service) start(ctx context.Context, open opener) error {
 			}
 		}()
 		x.p, x.c, x.err = open(s.opts, slices.Sorted(maps.Keys(s.handlers)))
+		completed = true
 	}()
 	select {
 	case <-ctx.Done():
@@ -176,11 +180,26 @@ func (s *service) stop(ctx context.Context) error {
 func release(p producer, c consumer) error {
 	var err error
 	if c != nil {
-		err = c.close()
+		err = closeSDK("consumer", c.close)
 	}
 	if p != nil {
-		err = errors.Join(err, p.close())
+		err = errors.Join(err, closeSDK("producer", p.close))
 	}
+	return err
+}
+
+// Both normal and late startup cleanup run outside Boot's panic boundary.
+// Isolate each close so the other half of a shared service is still released.
+func closeSDK(name string, close func() error) (err error) {
+	completed := false
+	defer func() {
+		if !completed {
+			_ = recover()
+			err = fmt.Errorf("rocketmq: %s close panicked", name)
+		}
+	}()
+	err = close()
+	completed = true
 	return err
 }
 
@@ -211,10 +230,26 @@ func (s *service) close(ctx context.Context) error {
 	}
 }
 
+// Receive runs on a worker outside Boot's lifecycle recovery. Route SDK
+// panics through the same backoff and health checks as transport errors.
+func (s *service) receive(ctx context.Context) (msg *delivery, err error) {
+	completed := false
+	defer func() {
+		if !completed {
+			_ = recover()
+			msg = nil
+			err = errors.New("rocketmq: SDK receive panicked")
+		}
+	}()
+	msg, err = s.consumer.receive(ctx, s.opts.InvisibleDuration)
+	completed = true
+	return msg, err
+}
+
 func (s *service) run(poll, work context.Context) {
 	delay := 100 * time.Millisecond
 	for poll.Err() == nil {
-		msg, err := s.consumer.receive(poll, s.opts.InvisibleDuration)
+		msg, err := s.receive(poll)
 		if poll.Err() != nil {
 			return
 		}
@@ -246,11 +281,19 @@ func (s *service) run(poll, work context.Context) {
 // An expired handler must never ACK, even if it ignored ctx and returned nil.
 // The broker owns redelivery. No local republish or early acknowledgment.
 func (s *service) process(work context.Context, m *delivery) (err error) {
+	completed := false
 	defer func() {
-		if recover() != nil {
+		if !completed {
+			_ = recover()
 			err = errors.New("rocketmq: consumer panicked")
 		}
 	}()
+	err = s.handleDelivery(work, m)
+	completed = true
+	return err
+}
+
+func (s *service) handleDelivery(work context.Context, m *delivery) error {
 	h := s.handlers[m.Topic]
 	if h == nil {
 		return errors.New("rocketmq: unexpected topic")
@@ -260,7 +303,11 @@ func (s *service) process(work context.Context, m *delivery) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := h(ctx, m.body); err != nil {
+	// Inherit the delivery deadline and metadata only during synchronous
+	// work. The ACK has a separate timeout and must not inherit handler state.
+	var err error
+	requestscope.Snapshot{}.RunRequest(func() context.Context { return ctx }, func() { err = h(ctx, m.body) })
+	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {

@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -34,6 +35,8 @@ type replica struct {
 type source struct {
 	primary  *sql.DB
 	replicas []*replica
+	mu       sync.Mutex
+	healthy  atomic.Pointer[[]*sql.DB]
 	reader   resolver.RoundRobinLoadBalancer[*sql.DB]
 }
 
@@ -53,6 +56,37 @@ func (r *registry) add(spec poolSpec, db *sql.DB) {
 	s.replicas = append(s.replicas, &replica{db: db})
 }
 
+// Publish immutable routing snapshots on health changes. Serialize
+// writers so concurrent health events cannot overwrite a newer list.
+func (s *source) setDown(node *replica, down bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if node.down.Swap(down) == down {
+		return false
+	}
+	s.healthy.Store(nil)
+	return true
+}
+
+func (s *source) readers() []*sql.DB {
+	if p := s.healthy.Load(); p != nil {
+		return *p
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p := s.healthy.Load(); p != nil {
+		return *p
+	}
+	list := make([]*sql.DB, 0, len(s.replicas))
+	for _, node := range s.replicas {
+		if !node.down.Load() {
+			list = append(list, node.db)
+		}
+	}
+	s.healthy.Store(&list)
+	return list
+}
+
 // startChecks keeps mandatory primary checks separate from replica health.
 // The health library owns scheduling, deadlines and worker shutdown. Only
 // transitions are logged, without raw driver diagnostics or credentials.
@@ -66,7 +100,7 @@ func (r *registry) startChecks(ctx context.Context) error {
 				Name: fmt.Sprintf("%s/%d", name, i+1), Check: node.db.PingContext, Timeout: r.timeout,
 				StatusListener: func(_ context.Context, label string, state health.CheckState) {
 					down := state.Status != health.StatusUp
-					if node.down.Swap(down) == down {
+					if !s.setDown(node, down) {
 						return
 					}
 					if down {
@@ -127,7 +161,11 @@ func (r *registry) close() error {
 
 // SourceName returns the synchronous call's selected datasource.
 func SourceName() string {
-	if name, ok := requestscope.Context().Value(sourceKey{}).(string); ok {
+	return sourceFromContext(requestscope.Context())
+}
+
+func sourceFromContext(ctx context.Context) string {
+	if name, ok := ctx.Value(sourceKey{}).(string); ok {
 		return name
 	}
 	return DefaultSource
@@ -173,15 +211,10 @@ func ReadDB() (*sql.DB, error) {
 	if r == nil {
 		return nil, ErrUnavailable
 	}
-	s := r.sources[SourceName()]
 	ctx := requestscope.Context()
+	s := r.sources[sourceFromContext(ctx)]
 	if len(s.replicas) > 0 && ctx.Value(primaryKey{}) == nil && !inTransaction(ctx) {
-		healthy := make([]*sql.DB, 0, len(s.replicas))
-		for _, node := range s.replicas {
-			if !node.down.Load() {
-				healthy = append(healthy, node.db)
-			}
-		}
+		healthy := s.readers()
 		if len(healthy) > 0 {
 			return s.reader.Resolve(healthy), nil
 		}
@@ -204,7 +237,7 @@ func WithSource(name string, fn func() error) error {
 		return errors.New("database: unknown datasource")
 	}
 	ctx := requestscope.Context()
-	if inTransaction(ctx) && name != SourceName() {
+	if inTransaction(ctx) && name != sourceFromContext(ctx) {
 		return errors.New("database: cannot switch datasource during a transaction")
 	}
 	return scoped(context.WithValue(ctx, sourceKey{}, name), fn)
