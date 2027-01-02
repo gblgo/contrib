@@ -72,19 +72,23 @@ func (a *adapter) observe(x *boot.HTTP) func() {
 		} else if x.Status >= 400 || x.Err != nil || x.Blocked {
 			level = zap.WarnLevel
 		}
-		a.write(x.Context, level, "http", kv, false)
+		a.write(x, level, "http", kv, false)
 	}
 }
 
 // write uses one rule snapshot and trace context for both outputs.
-func (a *adapter) write(ctx context.Context, level zapcore.Level, msg string, kv []any, raw bool) {
+func (a *adapter) write(exchange *boot.HTTP, level zapcore.Level, msg string, kv []any, raw bool) {
 	r := a.rules.Load()
 	metadata := kv
 	if len(metadata) >= 2 && metadata[0] == "eventTime" {
 		metadata = metadata[2:]
 	}
 	if level == zap.InfoLevel && len(metadata) >= 4 && metadata[0] == "component" && metadata[2] == "sdkLevel" && metadata[3] == "debug" {
-		level = zap.DebugLevel
+		// Only the SDK bridge tags its component with sdklog.Logger. A normal
+		// application event can have the same field names and values.
+		if _, tagged := metadata[1].(sdklog.Logger); tagged {
+			level = zap.DebugLevel
+		}
 	}
 	if !raw && level < r.level {
 		return
@@ -93,6 +97,10 @@ func (a *adapter) write(ctx context.Context, level zapcore.Level, msg string, kv
 	fields := make([]zap.Field, 0, len(kv)/2+4)
 	if a.service != "" {
 		fields = append(fields, zap.String("service", a.service))
+	}
+	var ctx context.Context
+	if exchange != nil {
+		ctx = exchange.Context
 	}
 	if ctx == nil {
 		ctx = requestscope.Context()
