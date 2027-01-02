@@ -91,11 +91,11 @@ var ErrUnavailable = errors.New("oss: component unavailable")
 
 // ObjectInfo describes the metadata returned by OSS for one object.
 type ObjectInfo struct {
-	Key          string
-	Size         int64
-	ContentType  string
-	ETag         string
-	LastModified time.Time
+	Key          string    // Object key within the configured bucket.
+	Size         int64     // Object length in bytes.
+	ContentType  string    // Media type recorded by the storage provider.
+	ETag         string    // Opaque provider entity tag. Multipart uploads may use a composite value.
+	LastModified time.Time // Modification time returned by the storage service.
 }
 
 type client struct {
