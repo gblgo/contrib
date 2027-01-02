@@ -15,5 +15,5 @@ import (
 // the per-driver init functions only, before Boot configures the application.
 var Drivers = map[string]func(*sql.DB) gorm.Dialector{}
 
-// Install driver loggers during configuration, before the shared pool opens.
+// Logging installs driver loggers during configuration, before the shared pool opens.
 var Logging = map[string]func() error{}
