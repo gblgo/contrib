@@ -161,11 +161,23 @@ func (s *schemas) operation(r gbl.Route, t reflect.Type, pathNames []string) obj
 			flatten(v, fields, map[reflect.Type]bool{})
 		} else {
 			fields[p.name] = inputField{typ: p.typ}
-			if slices.Contains(pathNames, p.name) {
+		}
+	}
+	// Decide the media type after expanding all arguments. A file inside
+	// the last DTO also changes how earlier text fields are represented.
+	for _, field := range fields {
+		if isFile(field.typ) {
+			files = true
+			break
+		}
+	}
+	if body && !files {
+		for _, p := range inputs {
+			v := indirect(p.typ)
+			if slices.Contains(pathNames, p.name) && (v.Kind() != reflect.Struct || v == reflect.TypeFor[time.Time]()) {
 				continue
 			}
-		}
-		if body && !files {
+
 			single = s.schema(p.typ, true)
 			if count == 1 {
 				single = s.bodyFields(docs, single, v, pathNames)
@@ -237,7 +249,7 @@ func flatten(t reflect.Type, fields map[string]inputField, seen map[reflect.Type
 
 func fieldName(f reflect.StructField, input bool) (string, bool) {
 	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-	if name == "-" || !f.IsExported() {
+	if f.Tag.Get("json") == "-" || !f.IsExported() {
 		return "", false
 	}
 	if name != "" {
